@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Subscription;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -51,7 +52,7 @@ class SubscriptionCancellationTest extends TestCase
         $effectiveDate = '2026-07-07T00:00:00Z';
 
         Http::fake([
-            'https://sandbox-api.paddle.com/subscriptions/sub_test_123' => Http::response([
+            'https://sandbox-api.paddle.com/subscriptions/sub_test_123/cancel' => Http::response([
                 'data' => [
                     'id' => 'sub_test_123',
                     'status' => 'active',
@@ -68,6 +69,10 @@ class SubscriptionCancellationTest extends TestCase
         ]);
 
         $response = $this->actingAs($user)->postJson('/api/subscription/cancel');
+
+        Http::assertSent(fn (HttpRequest $req) => $req->method() === 'POST'
+            && str_ends_with($req->url(), '/subscriptions/sub_test_123/cancel')
+            && $req['effective_from'] === 'next_billing_period');
 
         $response->assertStatus(200)
             ->assertJsonPath('cancel_at_period_end', true)
@@ -127,7 +132,7 @@ class SubscriptionCancellationTest extends TestCase
         ]);
 
         Http::fake([
-            'https://sandbox-api.paddle.com/subscriptions/sub_test_123/resume' => Http::response([
+            'https://sandbox-api.paddle.com/subscriptions/sub_test_123' => Http::response([
                 'data' => [
                     'id' => 'sub_test_123',
                     'status' => 'active',
@@ -137,6 +142,11 @@ class SubscriptionCancellationTest extends TestCase
         ]);
 
         $response = $this->actingAs($user)->postJson('/api/subscription/reactivate');
+
+        Http::assertSent(fn (HttpRequest $req) => $req->method() === 'PATCH'
+            && str_ends_with($req->url(), '/subscriptions/sub_test_123')
+            && array_key_exists('scheduled_change', $req->data())
+            && $req['scheduled_change'] === null);
 
         $response->assertStatus(200)
             ->assertJsonPath('cancel_at_period_end', false)

@@ -295,7 +295,8 @@ class SubscriptionController extends Controller
 
         try {
             $response = Http::withHeaders($this->getPaddleHeaders())
-                ->delete("{$this->getPaddleBaseUrl()}/subscriptions/{$subId}", [
+                // Paddle Billing: POST /subscriptions/{id}/cancel (there is no DELETE).
+                ->post("{$this->getPaddleBaseUrl()}/subscriptions/{$subId}/cancel", [
                     'effective_from' => 'next_billing_period',
                 ]);
 
@@ -357,8 +358,10 @@ class SubscriptionController extends Controller
 
         try {
             $response = Http::withHeaders($this->getPaddleHeaders())
-                ->post("{$this->getPaddleBaseUrl()}/subscriptions/{$subId}/resume", [
-                    'effective_from' => 'immediately',
+                // Removing a scheduled cancellation = clearing scheduled_change.
+                // (/resume is only for paused subscriptions.)
+                ->patch("{$this->getPaddleBaseUrl()}/subscriptions/{$subId}", [
+                    'scheduled_change' => null,
                 ]);
 
             if ($response->failed()) {
