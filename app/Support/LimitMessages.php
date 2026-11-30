@@ -15,6 +15,7 @@ class LimitMessages
             'accounts' => self::accounts($current, $max, $plan),
             'analytics' => self::analytics($plan),
             'storage' => self::storage($current, $max, $plan),
+            'custom_caption' => self::customCaption($plan),
             default => self::generic(),
         };
     }
@@ -120,6 +121,18 @@ class LimitMessages
         return [
             'user_message' => 'لوحة التحليلات متاحة في خطة المحترف. اكتشف كيف تؤدي فيديوهاتك على كل منصة.',
         ] + self::upgradeCta($pro);
+    }
+
+    private static function customCaption($plan): array
+    {
+        $next = self::nextPlan($plan);
+        if (! $next) {
+            return self::generic();
+        }
+
+        return [
+            'user_message' => 'تخصيص الكابشن لكل منصة متاح في خطة '.$next->display_name.'. في خطتك الحالية يُنشر نفس الكابشن على كل المنصات.',
+        ] + self::upgradeCta($next);
     }
 
     private static function storage($usedGb, $maxGb, $plan): array

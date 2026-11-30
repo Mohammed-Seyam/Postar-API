@@ -20,7 +20,7 @@ class SubscriptionController extends Controller
         $user = $request->user();
 
         return response()->json([
-            'client_token' => config('cashier.client_token') ?? config('paddle.client_token'),
+            'client_token' => config('cashier.client_side_token') ?? config('paddle.client_token'),
             'environment' => config('cashier.sandbox') ? 'sandbox' : 'production',
             'current_plan' => $user->plan->name ?? 'free',
             'prices' => [
@@ -29,8 +29,22 @@ class SubscriptionController extends Controller
                 'pro_monthly' => config('paddle.prices.pro_monthly'),
                 'pro_yearly' => config('paddle.prices.pro_yearly'),
             ],
-            'paddle_customer_id' => $user->customer?->paddle_id,
+            // Only ever expose a real Paddle customer id (ctm_...). Legacy placeholder
+            // ids (ctm_mock_...) must never reach Paddle.js / Retain.
+            'paddle_customer_id' => $this->realPaddleCustomerId($user->customer?->paddle_id),
         ]);
+    }
+
+    /**
+     * Returns the id only if it is a genuine Paddle customer id, otherwise null.
+     */
+    private function realPaddleCustomerId(?string $id): ?string
+    {
+        if ($id && str_starts_with($id, 'ctm_') && ! str_starts_with($id, 'ctm_mock_')) {
+            return $id;
+        }
+
+        return null;
     }
 
     /**
@@ -43,22 +57,10 @@ class SubscriptionController extends Controller
 
         // Self-healing: If user has a paid plan but is missing DB subscription records, auto-create them
         if ($user->plan_id > 1) {
-            if (! $user->customer) {
-                DB::table('customers')->updateOrInsert(
-                    [
-                        'billable_type' => get_class($user),
-                        'billable_id' => $user->id,
-                    ],
-                    [
-                        'paddle_id' => 'ctm_mock_'.str_replace('-', '', $user->id),
-                        'name' => $user->name ?? 'Customer',
-                        'email' => $user->email,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]
-                );
-                $user->unsetRelation('customer');
-            }
+            // NOTE: we no longer fabricate a placeholder `ctm_mock_*` customer row here.
+            // A fake id is useless to Paddle (portal, Retain, checkout) and used to leak
+            // into /subscription/config. portalUrl() resolves the real customer by email
+            // and stores it via resolvePaddleCustomerId() when needed.
 
             $subscription = Subscription::where('user_id', $user->id)->first();
             if (! $subscription) {
@@ -384,6 +386,90 @@ class SubscriptionController extends Controller
             Log::error('Paddle resume exception', ['message' => $e->getMessage()]);
 
             return response()->json(['message' => 'An unexpected error occurred during reactivation.'], 500);
+        }
+    }
+
+    /**
+     * POST /api/subscription/change-plan
+     * Switch an existing paid subscription between Creator and Pro in place, so a
+     * paying customer never ends up with a second Paddle subscription. Users
+     * without an active subscription get `requires_checkout` and go through
+     * Paddle Checkout instead.
+     */
+    public function changePlan(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'plan' => 'required|string|in:creator,pro',
+        ]);
+
+        $user = $request->user();
+        $target = \App\Models\Plan::byName($validated['plan']);
+        $priceId = config("paddle.prices.{$validated['plan']}_monthly");
+
+        if (! $target || ! $priceId) {
+            return response()->json(['message' => 'This plan is not available right now.'], 503);
+        }
+
+        if ((int) $user->plan_id === (int) $target->id) {
+            return response()->json(['message' => 'You are already on this plan.'], 409);
+        }
+
+        $subscription = Subscription::where('user_id', $user->id)
+            ->whereIn('status', ['active', 'past_due'])
+            ->first();
+
+        $subId = $subscription ? ($subscription->paddle_subscription_id ?? $subscription->paddle_id) : null;
+
+        // No real Paddle subscription to modify (free user, or a legacy placeholder row).
+        if (! $subId || str_starts_with($subId, 'sub_mock_')) {
+            return response()->json([
+                'message' => 'No active subscription. Start a checkout instead.',
+                'requires_checkout' => true,
+            ], 409);
+        }
+
+        if ($subscription->cancel_at_period_end) {
+            return response()->json([
+                'message' => 'Your subscription is scheduled to cancel. Reactivate it before changing plans.',
+                'requires_reactivation' => true,
+            ], 409);
+        }
+
+        try {
+            $response = Http::withHeaders($this->getPaddleHeaders())
+                ->patch("{$this->getPaddleBaseUrl()}/subscriptions/{$subId}", [
+                    'items' => [['price_id' => $priceId, 'quantity' => 1]],
+                    'proration_billing_mode' => 'prorated_immediately',
+                ]);
+
+            if ($response->failed()) {
+                Log::error('Paddle change-plan error response', [
+                    'body' => $response->body(),
+                    'status' => $response->status(),
+                ]);
+
+                return response()->json(['message' => 'Failed to change plan with billing provider.'], 500);
+            }
+
+            // Apply right away; the subscription.updated webhook confirms it.
+            DB::transaction(function () use ($user, $subscription, $target, $priceId) {
+                $user->forceFill(['plan_id' => $target->id])->save();
+                $subscription->update(['paddle_plan_id' => $priceId]);
+                DB::table('subscription_items')
+                    ->where('subscription_id', $subscription->id)
+                    ->update(['price_id' => $priceId, 'updated_at' => now()]);
+            });
+
+            \Illuminate\Support\Facades\Cache::forget("plan_context:{$user->id}");
+
+            return response()->json([
+                'message' => 'Plan changed successfully.',
+                'plan' => $target->name,
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Paddle change-plan exception', ['message' => $e->getMessage()]);
+
+            return response()->json(['message' => 'An unexpected error occurred while changing plan.'], 500);
         }
     }
 

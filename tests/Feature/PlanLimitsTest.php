@@ -31,6 +31,8 @@ class PlanLimitsTest extends TestCase
         Route::middleware(['api', 'plan:social_accounts'])->post('/test/social', fn () => response('ok'));
         Route::middleware(['api', 'plan:analytics'])->get('/test/analytics', fn () => response('ok'));
         Route::middleware(['api', 'plan:file_size'])->post('/test/file-size', fn () => response('ok'));
+        Route::middleware(['api', 'plan:custom_caption'])->post('/test/caption', fn () => response('ok'));
+        Route::middleware(['api', 'plan:custom_caption'])->put('/test/caption', fn () => response('ok'));
     }
 
     private function createUser(int $planId): User
@@ -319,5 +321,83 @@ class PlanLimitsTest extends TestCase
         $user = $this->createUser(1);
 
         $this->actingAs($user)->postJson('/test/file-size', ['file_size_mb' => 149])->assertStatus(200);
+    }
+
+    // --- Caption customization (Creator and Pro) ---
+
+    private function captionMap(array $map): array
+    {
+        return ['caption' => json_encode($map)];
+    }
+
+    public function test_free_user_can_post_plain_caption()
+    {
+        $user = $this->createUser(1);
+
+        $this->actingAs($user)->postJson('/test/caption', ['caption' => 'Hello world'])->assertStatus(200);
+    }
+
+    public function test_free_user_can_post_same_caption_to_every_platform()
+    {
+        $user = $this->createUser(1);
+
+        $this->actingAs($user)->postJson('/test/caption', $this->captionMap([
+            'tiktok' => 'Hello world',
+            'youtube' => 'Hello world #short',
+        ]))->assertStatus(200);
+    }
+
+    public function test_free_user_cannot_post_different_caption_per_platform()
+    {
+        $user = $this->createUser(1);
+
+        $this->actingAs($user)->postJson('/test/caption', $this->captionMap([
+            'tiktok' => 'TikTok text',
+            'youtube' => 'YouTube text',
+        ]))->assertStatus(402)
+            ->assertJsonPath('limit_type', 'custom_caption')
+            ->assertJsonPath('upgrade_to', 'creator');
+    }
+
+    public function test_free_user_cannot_edit_to_different_captions()
+    {
+        $user = $this->createUser(1);
+
+        $this->actingAs($user)->putJson('/test/caption', $this->captionMap([
+            'tiktok' => 'A',
+            'instagram' => 'B',
+        ]))->assertStatus(402);
+    }
+
+    public function test_creator_user_can_post_different_caption_per_platform()
+    {
+        $user = $this->createUser(2);
+
+        $this->actingAs($user)->postJson('/test/caption', $this->captionMap([
+            'tiktok' => 'TikTok text',
+            'youtube' => 'YouTube text',
+        ]))->assertStatus(200);
+    }
+
+    // --- Analytics data is hidden outside Pro ---
+
+    public function test_free_user_dashboard_stats_hide_performance_metrics()
+    {
+        $user = $this->createUser(1);
+
+        $this->actingAs($user)->getJson('/api/dashboard/stats')
+            ->assertStatus(200)
+            ->assertJsonPath('analytics_locked', true)
+            ->assertJsonPath('total_views', 0)
+            ->assertJsonPath('top_videos', []);
+    }
+
+    public function test_pro_user_dashboard_stats_include_analytics()
+    {
+        $user = $this->createUser(3);
+
+        $this->actingAs($user)->getJson('/api/dashboard/stats')
+            ->assertStatus(200)
+            ->assertJsonPath('analytics_locked', false);
     }
 }

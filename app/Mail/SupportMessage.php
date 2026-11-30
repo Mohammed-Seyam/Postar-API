@@ -17,13 +17,29 @@ class SupportMessage extends Mailable implements ShouldQueue
     public $user;
     public $messageContent;
 
+    public bool $isPriority;
+
+    public string $planName;
+
     /**
      * Create a new message instance.
      */
-    public function __construct($user, $messageContent)
+    public function __construct($user, $messageContent, bool $priority = false, string $planName = 'free')
     {
         $this->user = $user;
         $this->messageContent = $messageContent;
+        $this->isPriority = $priority;
+        $this->planName = $planName;
+    }
+
+    /**
+     * Priority (Pro) requests are flagged urgent in the support inbox.
+     */
+    public function headers(): Headers
+    {
+        return new Headers(
+            text: $this->isPriority ? ['X-Priority' => '1 (Highest)', 'Importance' => 'High'] : [],
+        );
     }
 
     /**
@@ -32,7 +48,7 @@ class SupportMessage extends Mailable implements ShouldQueue
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: 'New Support Request from ' . $this->user->name,
+            subject: ($this->isPriority ? '[PRIORITY] ' : '').'New Support Request from '.$this->user->name,
             replyTo: [
                 new Address($this->user->email, $this->user->name),
             ],

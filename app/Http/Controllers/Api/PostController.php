@@ -15,7 +15,13 @@ class PostController extends Controller
 {
     public function index(Request $request)
     {
-        $query = $request->user()->posts()->with('media', 'targets.socialAccount', 'targets.analytics')->latest();
+        // Per-video metrics are part of the analytics dashboard, a Pro feature.
+        $relations = ['media', 'targets.socialAccount'];
+        if (($request->user()->plan?->analytics_days ?? 0) > 0) {
+            $relations[] = 'targets.analytics';
+        }
+
+        $query = $request->user()->posts()->with($relations)->latest();
 
         if ($request->has('status')) {
             $query->where('status', $request->query('status'));

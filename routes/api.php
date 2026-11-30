@@ -4,8 +4,10 @@ use App\Http\Controllers\AuthController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
-Route::post('/webhook/paddle', [\App\Http\Controllers\WebhookController::class, 'handlePaddle']);
-Route::post('/webhooks/paddle', [\App\Http\Controllers\WebhookController::class, 'handlePaddle']);
+Route::middleware(\App\Http\Middleware\VerifyPaddleIp::class)->group(function () {
+    Route::post('/webhook/paddle', [\App\Http\Controllers\WebhookController::class, 'handlePaddle']);
+    Route::post('/webhooks/paddle', [\App\Http\Controllers\WebhookController::class, 'handlePaddle']);
+});
 
 // Public, time-limited SIGNED media stream. Exists so platforms that ingest media
 // by URL (e.g. TikTok photo carousels, which only support PULL_FROM_URL) fetch it
@@ -78,6 +80,8 @@ Route::middleware(['auth:sanctum', 'throttle:100,1'])->group(function () {
     Route::get('/subscription/billing', [\App\Http\Controllers\SubscriptionController::class, 'billingInfo']);
     Route::post('/subscription/cancel', [\App\Http\Controllers\SubscriptionController::class, 'cancel']);
     Route::post('/subscription/reactivate', [\App\Http\Controllers\SubscriptionController::class, 'reactivate']);
+    Route::post('/subscription/change-plan', [\App\Http\Controllers\SubscriptionController::class, 'changePlan'])
+        ->middleware('throttle:10,1');
     Route::get('/subscription/status', [\App\Http\Controllers\SubscriptionController::class, 'status']);
     Route::get('/subscription/portal-url', [\App\Http\Controllers\SubscriptionController::class, 'portalUrl']);
     Route::post('/subscription/sync', [\App\Http\Controllers\SubscriptionController::class, 'syncPaddle']);
