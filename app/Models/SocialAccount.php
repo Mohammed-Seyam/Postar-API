@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -28,6 +30,15 @@ class SocialAccount extends Model
         'refresh_expires_at',
         'scopes',
         'is_active',
+        'label',
+        'is_default',
+    ];
+
+    /**
+     * Name shown in the UI: the user's label, else the platform name, else the handle.
+     */
+    protected $appends = [
+        'display_name',
     ];
 
     /**
@@ -46,7 +57,26 @@ class SocialAccount extends Model
         'token_expires_at' => 'datetime',
         'refresh_expires_at' => 'datetime',
         'is_active' => 'boolean',
+        'is_default' => 'boolean',
     ];
+
+    protected function displayName(): Attribute
+    {
+        return Attribute::get(fn () => $this->label ?: ($this->account_name ?: $this->username));
+    }
+
+    /**
+     * Connected (not soft-deleted) and usable for publishing.
+     */
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->where('is_active', true);
+    }
+
+    public function scopeForPlatform(Builder $query, string $platform): Builder
+    {
+        return $query->where('platform', $platform);
+    }
 
     public function user(): BelongsTo
     {

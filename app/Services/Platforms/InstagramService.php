@@ -4,6 +4,7 @@ namespace App\Services\Platforms;
 
 use App\Models\SocialAccount;
 use App\Models\User;
+use App\Services\SocialAccounts\AccountConnectionGuard;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -85,6 +86,9 @@ class InstagramService
             'response_type' => 'code',
             'scope' => $this->scopes,
             'state' => $state,
+            // Ask Instagram to show the login screen instead of silently reusing
+            // the account that is signed in, so a second account can be chosen.
+            'force_reauth' => 'true',
         ], '', '&', PHP_QUERY_RFC3986);
 
         return self::AUTHORIZE_URL.'?'.$params;
@@ -101,13 +105,6 @@ class InstagramService
     public function handleCallback(Request $request): SocialAccount
     {
         $user = $this->validateState($request->input('state'));
-
-        $planLimit = (int) $user->plan->max_social_accounts;
-        $currentCount = $user->socialAccounts()->count();
-
-        if ($currentCount >= $planLimit) {
-            throw new \Exception('plan_limit_reached');
-        }
 
         $code = (string) $request->input('code', '');
         if ($code === '') {
@@ -137,15 +134,9 @@ class InstagramService
         // App-scoped id returned by the token exchange (may appear in signed_request).
         $scopedId = (string) ($shortLived['user_id'] ?: ($profile['id'] ?? ''));
 
-        $existingAccount = SocialAccount::withTrashed()
-            ->where('platform', 'instagram')
-            ->where('platform_user_id', $igUserId)
-            ->where('user_id', '!=', $user->id)
-            ->first();
-
-        if ($existingAccount) {
-            throw new \Exception('instagram_already_linked');
-        }
+        // Plan limit + "already linked" are checked only now, once the account id
+        // is known, so reconnecting an existing account never needs a free slot.
+        app(AccountConnectionGuard::class)->assertCanConnect($user, 'instagram', $igUserId);
 
         $updateData = [
             'platform_scoped_user_id' => $scopedId ?: null,

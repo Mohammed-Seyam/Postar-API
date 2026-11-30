@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\Api\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\SocialAccount;
+use App\Services\SocialAccounts\AccountConnectionException;
+use App\Services\SocialAccounts\AccountConnectionGuard;
 use Illuminate\Http\Request;
 
 class SocialAuthController extends Controller
@@ -33,7 +36,9 @@ class SocialAuthController extends Controller
 
         if ($platform === 'youtube') {
             $youtube = app(\App\Services\YouTubeService::class);
-            $loginHint = $request->query('login_hint');
+            // mode=add: the user wants a different account, so never pre-fill the
+            // Google account chooser. mode=reconnect (or no mode): keep the hint.
+            $loginHint = $request->query('mode') === 'add' ? null : $request->query('login_hint');
 
             return response()->json([
                 'url' => $youtube->getAuthUrl($request->user(), $loginHint),
@@ -65,9 +70,9 @@ class SocialAuthController extends Controller
         if ($platform === 'youtube') {
             try {
                 $youtube = app(\App\Services\YouTubeService::class);
-                $youtube->handleCallback($request);
+                $account = $youtube->handleCallback($request);
 
-                return redirect("{$frontendUrl}/app/accounts?connected=youtube");
+                return redirect($this->connectedUrl($frontendUrl, $account));
             } catch (\Exception $e) {
                 $errorType = 'youtube_failed';
                 if ($e->getMessage() === 'plan_limit_reached') {
@@ -98,9 +103,9 @@ class SocialAuthController extends Controller
             try {
                 /** @var \App\Services\Platforms\InstagramService $instagram */
                 $instagram = app(\App\Services\Platforms\InstagramService::class);
-                $instagram->handleCallback($request);
+                $account = $instagram->handleCallback($request);
 
-                return redirect("{$frontendUrl}/app/accounts?connected=instagram");
+                return redirect($this->connectedUrl($frontendUrl, $account));
             } catch (\Throwable $e) {
                 $knownErrors = [
                     'plan_limit_reached',
@@ -138,14 +143,6 @@ class SocialAuthController extends Controller
                     throw new \Exception('Auth state expired');
                 }
 
-                // We ensure we don't exceed plan limits when creating a new account.
-                $planLimit = (int) $user->plan->max_social_accounts;
-                $currentCount = $user->socialAccounts()->count();
-
-                if ($currentCount >= $planLimit) {
-                    return redirect("{$frontendUrl}/app/accounts?error=plan_limit_reached");
-                }
-
                 /** @var \App\Services\Platforms\TikTokService $tiktok */
                 $tiktok = app(\App\Services\Platforms\TikTokService::class);
 
@@ -172,17 +169,13 @@ class SocialAuthController extends Controller
 
                 $userInfo = $tiktok->getUserInfo($tokenData['access_token']);
 
-                // Task 2: Check if this TikTok account is already linked to a different Postar user
-                $existingAccount = \App\Models\SocialAccount::where('platform', 'tiktok')
-                    ->where('platform_user_id', $userInfo['open_id'])
-                    ->where('user_id', '!=', $user->id)
-                    ->first();
+                // Plan limit + "already linked" (soft-deleted rows included) are checked
+                // once the account id is known, so reconnects never need a free slot.
+                app(AccountConnectionGuard::class)->assertCanConnect($user, 'tiktok', (string) $tokenData['open_id']);
 
-                if ($existingAccount) {
-                    return redirect("{$frontendUrl}/app/accounts?error=tiktok_already_linked");
-                }
-
-                $tiktok->saveAccount($user, $tokenData, $userInfo);
+                $account = $tiktok->saveAccount($user, $tokenData, $userInfo);
+            } catch (AccountConnectionException $e) {
+                return redirect("{$frontendUrl}/app/accounts?error={$e->getMessage()}");
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::error('TikTok callback exception', [
                     'message' => $e->getMessage(),
@@ -191,7 +184,7 @@ class SocialAuthController extends Controller
                 return redirect("{$frontendUrl}/app/accounts?error=tiktok_failed");
             }
 
-            return redirect("{$frontendUrl}/app/accounts?connected=tiktok");
+            return redirect($this->connectedUrl($frontendUrl, $account));
         }
 
         $user = $request->user();
@@ -221,5 +214,23 @@ class SocialAuthController extends Controller
         );
 
         return redirect("{$frontendUrl}/app/accounts?connected={$platform}");
+    }
+
+    /**
+     * Success redirect: ?connected={platform}&account={id}, plus &reconnected=1
+     * when an existing (possibly soft-unlinked) account was restored.
+     */
+    private function connectedUrl(string $frontendUrl, SocialAccount $account): string
+    {
+        $query = [
+            'connected' => $account->platform,
+            'account' => $account->id,
+        ];
+
+        if (! $account->wasRecentlyCreated) {
+            $query['reconnected'] = 1;
+        }
+
+        return "{$frontendUrl}/app/accounts?".http_build_query($query);
     }
 }

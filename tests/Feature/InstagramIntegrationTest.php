@@ -118,9 +118,9 @@ class InstagramIntegrationTest extends TestCase
             'state' => $state,
         ]));
 
-        $response->assertRedirect(config('app.frontend_url').'/app/accounts?connected=instagram');
-
         $account = SocialAccount::where('user_id', $user->id)->where('platform', 'instagram')->firstOrFail();
+        $response->assertRedirect(config('app.frontend_url')."/app/accounts?connected=instagram&account={$account->id}");
+
         $this->assertSame('17841400000000001', $account->platform_user_id);
         $this->assertSame('9001', $account->platform_scoped_user_id);
         $this->assertSame('postar_test', $account->username);

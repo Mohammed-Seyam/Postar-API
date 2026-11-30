@@ -94,7 +94,8 @@ class TikTokAuthTest extends TestCase
         ]));
 
         $response->assertStatus(302);
-        $response->assertRedirect(config('app.frontend_url') . '/app/accounts?connected=tiktok');
+        $newAccountId = \App\Models\SocialAccount::where('platform_user_id', 'tiktok-open-id-123')->value('id');
+        $response->assertRedirect(config('app.frontend_url')."/app/accounts?connected=tiktok&account={$newAccountId}");
 
         $this->assertDatabaseHas('social_accounts', [
             'user_id' => $user->id,

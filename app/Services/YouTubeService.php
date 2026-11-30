@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SocialAccount;
+use App\Services\SocialAccounts\AccountConnectionGuard;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -84,13 +85,6 @@ class YouTubeService
 
         $user = \App\Models\User::findOrFail($stateData['user_id']);
 
-        $planLimit = (int) $user->plan->max_social_accounts;
-        $currentCount = $user->socialAccounts()->count();
-
-        if ($currentCount >= $planLimit) {
-            throw new \Exception('plan_limit_reached');
-        }
-
         $code = $request->input('code');
 
         $response = Http::asForm()->post('https://oauth2.googleapis.com/token', [
@@ -147,15 +141,9 @@ class YouTubeService
         $channelName = $snippet['title'] ?? 'YouTube Channel';
         $avatarUrl = $snippet['thumbnails']['default']['url'] ?? null;
 
-        $existingAccount = SocialAccount::withTrashed()
-            ->where('platform', 'youtube')
-            ->where('platform_user_id', $channelId)
-            ->where('user_id', '!=', $user->id)
-            ->first();
-
-        if ($existingAccount) {
-            throw new \Exception('youtube_already_linked');
-        }
+        // Plan limit + "already linked" are checked only now, once the channel id
+        // is known, so reconnecting an existing channel never needs a free slot.
+        app(AccountConnectionGuard::class)->assertCanConnect($user, 'youtube', $channelId);
 
         // Handle possible missing refresh token if user already authorized before.
         $refreshToken = isset($tokenData['refresh_token'])
