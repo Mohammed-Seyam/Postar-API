@@ -20,7 +20,9 @@ class CheckPlanLimits
         }
 
         // Skip limits for non-POST requests (like GET, PUT, DELETE), except for analytics payload checks
-        if ($request->method() !== 'POST' && $limit !== 'analytics') {
+        // Caption edits arrive via PUT/PATCH too, so they are checked on every write.
+        $isCaptionWrite = $limit === 'custom_caption' && in_array($request->method(), ['POST', 'PUT', 'PATCH'], true);
+        if ($request->method() !== 'POST' && $limit !== 'analytics' && ! $isCaptionWrite) {
             return $next($request);
         }
 
@@ -119,9 +121,42 @@ class CheckPlanLimits
         return $next($req);
     }
 
+    /**
+     * Caption customization (a different caption per platform) is a paid
+     * feature. Free plans may still write a caption, but every platform gets
+     * the same text. Per-platform captions arrive as a JSON map keyed by
+     * platform; the map is allowed only if every entry carries the same text
+     * once the YouTube Shorts tag the client appends is ignored.
+     */
     private function checkCaption($req, $next, $plan): mixed
     {
+        if ($plan->custom_caption || ! $req->filled('caption')) {
+            return $next($req);
+        }
+
+        $decoded = json_decode((string) $req->input('caption'), true);
+        if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+            return $next($req);
+        }
+
+        $distinct = collect($decoded)
+            ->filter(fn ($text) => is_string($text) || is_numeric($text))
+            ->map(fn ($text) => self::normalizeCaption((string) $text))
+            ->unique()
+            ->count();
+
+        if ($distinct > 1) {
+            return $this->limitResponse('custom_caption', 0, 0, $plan->name);
+        }
+
         return $next($req);
+    }
+
+    public static function normalizeCaption(string $text): string
+    {
+        $text = preg_replace('/#shorts?\b/iu', '', $text) ?? $text;
+
+        return trim(preg_replace('/\s+/u', ' ', $text) ?? $text);
     }
 
     private function checkStorage($req, $next, $user, $plan): mixed

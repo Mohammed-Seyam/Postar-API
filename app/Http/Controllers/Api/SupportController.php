@@ -17,10 +17,17 @@ class SupportController extends Controller
         ]);
 
         $user = $request->user();
+        $planName = $user->plan?->name ?? 'free';
 
-        Mail::to('support@postar.blog')->send(new SupportMessage($user, $request->message));
+        // Priority support is a Pro-plan feature: flagged and answered first.
+        $priority = $planName === 'pro';
 
-        return response()->json(['message' => 'Support request sent successfully.']);
+        Mail::to('support@postar.blog')->send(new SupportMessage($user, $request->message, $priority, $planName));
+
+        return response()->json([
+            'message' => 'Support request sent successfully.',
+            'priority' => $priority,
+        ]);
     }
 
     public function feedback(Request $request)

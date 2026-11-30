@@ -129,6 +129,8 @@ class PollVideoAnalytics extends Command
                     $chunks = $accountTargets->chunk(50);
                     foreach ($chunks as $chunk) {
                         $youtubeAnalyticsService->fetchAnalyticsBatch($chunk, $accessToken);
+                        // Advanced metrics (watch time, retention, subscribers gained).
+                        $youtubeAnalyticsService->fetchAdvancedBatch($chunk, $accessToken, is_string($account->scopes) ? $account->scopes : json_encode($account->scopes));
                     }
                 }
 

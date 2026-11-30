@@ -34,8 +34,19 @@ class DashboardController extends Controller
         $statsArray = (array) $stats;
         $mergedStats = array_merge($statsArray, $platformStats);
 
-        // Add top performing videos
-        $mergedStats['top_videos'] = $this->reportingRepository->getTopPerformingVideos($request->user()->id);
+        // Performance metrics (views, engagement, top videos) belong to the
+        // analytics dashboard, which only plans with analytics_days > 0 include.
+        $hasAnalytics = ($request->user()->plan?->analytics_days ?? 0) > 0;
+        $mergedStats['analytics_locked'] = ! $hasAnalytics;
+
+        if ($hasAnalytics) {
+            $mergedStats['top_videos'] = $this->reportingRepository->getTopPerformingVideos($request->user()->id);
+        } else {
+            foreach (['total_views', 'total_likes', 'total_comments', 'total_shares'] as $metric) {
+                $mergedStats[$metric] = 0;
+            }
+            $mergedStats['top_videos'] = [];
+        }
 
         return response()->json($mergedStats);
     }

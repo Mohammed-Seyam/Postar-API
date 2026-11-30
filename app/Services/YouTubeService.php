@@ -17,6 +17,12 @@ class YouTubeService
 
     private string $scopes = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/userinfo.email';
 
+    /**
+     * Requested but optional: powers advanced YouTube analytics (Pro). It is not
+     * in $scopes, so declining it never blocks connecting the channel.
+     */
+    public const ANALYTICS_SCOPE = 'https://www.googleapis.com/auth/yt-analytics.readonly';
+
     public function __construct()
     {
         $this->clientId = config('services.youtube.client_id', '');
@@ -41,7 +47,7 @@ class YouTubeService
             'client_id' => $this->clientId,
             'redirect_uri' => $this->redirectUri,
             'response_type' => 'code',
-            'scope' => $this->scopes,
+            'scope' => $this->scopes.' '.self::ANALYTICS_SCOPE,
             'access_type' => 'offline',
             'prompt' => 'select_account consent',
             'state' => $state,
