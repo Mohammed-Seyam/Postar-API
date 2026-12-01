@@ -1,12 +1,10 @@
 # Deploys the Laravel API to api.postar.blog on every push to main.
-# 1) Composer runs on GitHub (the server blocks proc_open, so it can't run it).
-# 2) Files go up by FTP (never .env, storage/ or .git).
-# 3) Migrations and caches run on the server over SSH.
+# GitHub only triggers the server over SSH; the server pulls the code itself,
+# installs dependencies (--no-scripts: Hostinger blocks proc_open) and migrates.
+# No file upload, so no FTP account is needed.
 #
 # Repo secrets (Postar-API > Settings > Secrets and variables > Actions):
-#   FTP_HOST, FTP_USER, FTP_PASSWORD   FTP account rooted at
-#                                      domains/postar.blog/public_html/api_src/laravel
-#   SSH_HOST, SSH_PORT, SSH_USER, SSH_KEY   Hostinger SSH (port is usually 65002)
+#   SSH_HOST, SSH_PORT, SSH_USER, SSH_KEY
 name: Deploy API
 on:
   push:
@@ -21,47 +19,28 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: "8.2"
-          tools: composer:v2
-
-      - name: Install production dependencies
-        run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
-
-      - name: Upload files
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        with:
-          server: ${{ secrets.FTP_HOST }}
-          username: ${{ secrets.FTP_USER }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          protocol: ftps        # on a TLS error change to: ftp
-          local-dir: ./
-          server-dir: ./
-          exclude: |
-            **/.git/**
-            **/.github/**
-            .env
-            .env.*
-            storage/**
-            bootstrap/cache/**
-            tests/**
-            node_modules/**
-            .phpunit.result.cache
-            routes.txt
-
-      - name: Migrate and rebuild caches on the server
+      - name: Pull, install, migrate on the server
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ secrets.SSH_PORT }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
+          command_timeout: 20m
           script_stop: true
           script: |
             cd ~/domains/postar.blog/public_html/api_src/laravel
+            export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"
+
+            # Pull the latest code (works whether or not .git already exists).
+            [ -d .git ] || git init -q
+            git remote get-url origin >/dev/null 2>&1 || git remote add origin git@github.com:Mohammed-Seyam/Postar-API.git
+            git fetch --depth 1 origin main
+            git reset --hard FETCH_HEAD
+
+            # Dependencies. --no-scripts because proc_open is disabled here.
+            composer install --no-dev --optimize-autoloader --no-interaction --no-scripts
+
             mkdir -p storage/framework/{cache,sessions,views} storage/logs bootstrap/cache
             chmod -R 775 storage bootstrap/cache
             php artisan package:discover --ansi
