@@ -1,0 +1,71 @@
+# Deploys the Laravel API to api.postar.blog on every push to main.
+# 1) Composer runs on GitHub (the server blocks proc_open, so it can't run it).
+# 2) Files go up by FTP (never .env, storage/ or .git).
+# 3) Migrations and caches run on the server over SSH.
+#
+# Repo secrets (Postar-API > Settings > Secrets and variables > Actions):
+#   FTP_HOST, FTP_USER, FTP_PASSWORD   FTP account rooted at
+#                                      domains/postar.blog/public_html/api_src/laravel
+#   SSH_HOST, SSH_PORT, SSH_USER, SSH_KEY   Hostinger SSH (port is usually 65002)
+name: Deploy API
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          tools: composer:v2
+
+      - name: Install production dependencies
+        run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+
+      - name: Upload files
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_HOST }}
+          username: ${{ secrets.FTP_USER }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps        # on a TLS error change to: ftp
+          local-dir: ./
+          server-dir: ./
+          exclude: |
+            **/.git/**
+            **/.github/**
+            .env
+            .env.*
+            storage/**
+            bootstrap/cache/**
+            tests/**
+            node_modules/**
+            .phpunit.result.cache
+            routes.txt
+
+      - name: Migrate and rebuild caches on the server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          script_stop: true
+          script: |
+            cd ~/domains/postar.blog/public_html/api_src/laravel
+            mkdir -p storage/framework/{cache,sessions,views} storage/logs bootstrap/cache
+            chmod -R 775 storage bootstrap/cache
+            php artisan package:discover --ansi
+            php artisan migrate --force
+            php artisan config:cache
+            php artisan route:cache
+            php artisan queue:restart
