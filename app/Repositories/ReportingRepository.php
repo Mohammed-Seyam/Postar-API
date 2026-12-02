@@ -51,7 +51,10 @@ class ReportingRepository
                 'posts.scheduled_at as publish_at',
                 'post_targets.status',
                 'posts.video_url',
-                'social_accounts.platform'
+                'social_accounts.platform',
+                'social_accounts.id as social_account_id',
+                // Same fallback as SocialAccount::display_name.
+                DB::raw('COALESCE(social_accounts.label, social_accounts.account_name, social_accounts.username) as account_name')
             )
             ->get()
             ->map(function ($item) {
@@ -101,7 +104,7 @@ class ReportingRepository
         };
 
         $stats = [];
-        $platforms = ['youtube', 'tiktok'];
+        $platforms = ['youtube', 'tiktok', 'instagram'];
 
         foreach ($platforms as $platform) {
             $current = DB::table('post_targets')

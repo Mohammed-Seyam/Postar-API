@@ -267,6 +267,36 @@ class MultiAccountPostingTest extends TestCase
         $this->assertSame([$postB->id], $ids);
     }
 
+    // ── calendar + dashboard (phase 5) ──────────────────────────────────────
+
+    public function test_calendar_events_name_the_account(): void
+    {
+        $brand = $this->account('tiktok', 'tt-brand', ['label' => 'Brand', 'account_name' => 'Real']);
+        $plain = $this->account('tiktok', 'tt-plain', ['account_name' => null, 'username' => 'plainuser']);
+        $post = $this->videoPost();
+        $post->update(['status' => 'scheduled', 'scheduled_at' => now()->addDay()]);
+        $post->targets()->create(['social_account_id' => $brand->id, 'status' => 'pending']);
+        $post->targets()->create(['social_account_id' => $plain->id, 'status' => 'pending']);
+
+        $events = collect($this->actingAs($this->user)->getJson('/api/dashboard/calendar')->assertOk()->json())
+            ->keyBy('social_account_id');
+
+        $this->assertSame('Brand', $events[$brand->id]['account_name']);
+        $this->assertSame('plainuser', $events[$plain->id]['account_name']);
+        $this->assertSame('tiktok', $events[$brand->id]['platform']);
+    }
+
+    public function test_dashboard_stats_include_instagram(): void
+    {
+        $ig = $this->account('instagram', 'ig-1');
+        $post = $this->videoPost();
+        $post->targets()->create(['social_account_id' => $ig->id, 'status' => 'published', 'published_at' => now()]);
+
+        $this->actingAs($this->user)->getJson('/api/dashboard/stats')
+            ->assertOk()
+            ->assertJsonPath('instagram_count', 1);
+    }
+
     // ── creator info ────────────────────────────────────────────────────────
 
     public function test_creator_info_uses_the_requested_account(): void
