@@ -20,11 +20,14 @@ class TikTokController extends Controller
     {
         $user = $request->user();
 
-        // Get the user's active TikTok account
-        $account = $user->socialAccounts()
-            ->where('platform', 'tiktok')
-            ->where('is_active', true)
-            ->first();
+        // Creator info is per account (nickname, allowed privacy levels, max
+        // duration). ?account_id picks one; without it (older clients) the
+        // first active TikTok account is used.
+        $accounts = $user->socialAccounts()->forPlatform('tiktok')->active();
+
+        $account = $request->filled('account_id')
+            ? $accounts->whereKey((int) $request->query('account_id'))->first()
+            : $accounts->first();
 
         if (!$account) {
             return response()->json(['error' => 'No active TikTok account found.'], 404);

@@ -93,7 +93,8 @@ Route::middleware(['auth:sanctum', 'throttle:100,1'])->group(function () {
 
     // Social Accounts
     Route::get('/social-accounts', [\App\Http\Controllers\Api\SocialAccountController::class, 'index']);
-    Route::delete('/social-accounts/{id}', [\App\Http\Controllers\Api\SocialAccountController::class, 'destroy']);
+    Route::patch('/social-accounts/{id}', [\App\Http\Controllers\Api\SocialAccountController::class, 'update']);
+    Route::delete('/social-accounts/{id}',[\App\Http\Controllers\Api\SocialAccountController::class, 'destroy']);
     Route::get('/tiktok/creator-info', [\App\Http\Controllers\Api\TikTokController::class, 'getCreatorInfo']);
 
     // Analytics

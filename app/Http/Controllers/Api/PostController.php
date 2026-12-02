@@ -7,12 +7,19 @@ use App\Http\Requests\StorePostRequest;
 use App\Http\Requests\UpdatePostRequest;
 use App\Jobs\SchedulePostJob;
 use App\Models\Post;
+use App\Services\Platforms\PlatformCapabilities;
+use App\Support\TargetAccountResolver;
+use App\Support\TargetResolutionException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
 class PostController extends Controller
 {
+    public function __construct(private readonly TargetAccountResolver $resolver) {}
+
     public function index(Request $request)
     {
         // Per-video metrics are part of the analytics dashboard, a Pro feature.
@@ -48,6 +55,11 @@ class PostController extends Controller
             });
         }
 
+        if ($request->filled('social_account_id')) {
+            $accountId = (int) $request->query('social_account_id');
+            $query->whereHas('targets', fn ($q) => $q->where('social_account_id', $accountId));
+        }
+
         if ($request->has('search') && ! empty($request->query('search'))) {
             $search = $request->query('search');
             $query->where(function ($q) use ($search) {
@@ -67,20 +79,18 @@ class PostController extends Controller
 
         $user = $request->user();
 
-        // Resolve platform names to the user's linked social account IDs
-        $accounts = $user->socialAccounts()
-            ->whereIn('platform', $validated['platforms'])
-            ->where('is_active', true)
-            ->get()
-            ->keyBy('platform');
+        // Resolve the request to the exact social accounts to publish to
+        // (social_account_ids, or legacy platforms[] when unambiguous).
+        try {
+            $accounts = $this->resolver->resolve(
+                $user,
+                $validated['social_account_ids'] ?? null,
+                $validated['platforms'] ?? null,
+            );
+        } catch (TargetResolutionException $e) {
+            Log::warning('Post targets could not be resolved', ['user_id' => $user->id, 'error' => $e->getMessage()]);
 
-        $missingPlatforms = array_diff($validated['platforms'], $accounts->keys()->toArray());
-        if (! empty($missingPlatforms)) {
-            \Illuminate\Support\Facades\Log::error('422 Error: Some platforms are not connected', ['missing' => $missingPlatforms, 'accounts' => $accounts->keys()->toArray(), 'user_id' => $user->id]);
-            return response()->json([
-                'error' => 'Some platforms are not connected to your account.',
-                'missing' => array_values($missingPlatforms),
-            ], 422);
+            return $e->toResponse();
         }
 
         // Ensure the post (video) belongs to this user
@@ -107,7 +117,7 @@ class PostController extends Controller
                 && (Storage::disk('r2')->exists($item->path) || Storage::disk('public')->exists($item->path));
 
             if (! $exists) {
-                \Illuminate\Support\Facades\Log::error('422 Error: Media file not found on disk', ['path' => $item->path, 'user_id' => $user->id]);
+                Log::error('422 Error: Media file not found on disk', ['path' => $item->path, 'user_id' => $user->id]);
 
                 return response()->json([
                     'error' => 'One or more media files were not found. Please re-upload.',
@@ -117,8 +127,8 @@ class PostController extends Controller
 
         // Pre-flight: the media set must satisfy every selected platform's capabilities.
         $capabilityErrors = [];
-        foreach ($validated['platforms'] as $platform) {
-            $errors = \App\Services\Platforms\PlatformCapabilities::validate($platform, $media);
+        foreach ($accounts->pluck('platform')->unique() as $platform) {
+            $errors = PlatformCapabilities::validate($platform, $media);
             if (! empty($errors)) {
                 $capabilityErrors[$platform] = $errors;
             }
@@ -143,22 +153,13 @@ class PostController extends Controller
                 'status' => 'scheduled',
             ]);
 
-            // Remove any stale pending targets for platforms not included in this request
+            // Remove any stale pending targets for accounts not included in this request
             $post->targets()
                 ->where('status', 'pending')
                 ->whereNotIn('social_account_id', $accounts->pluck('id'))
                 ->delete();
 
-            foreach ($accounts as $platform => $account) {
-                $targetOptions = null;
-                if ($platform === 'youtube' && $request->has('youtube_options')) {
-                    $targetOptions = $validated['youtube_options'];
-                } elseif ($platform === 'tiktok' && $request->has('tiktok_options')) {
-                    $targetOptions = $validated['tiktok_options'];
-                } elseif ($platform === 'instagram' && $request->has('instagram_options')) {
-                    $targetOptions = $validated['instagram_options'];
-                }
-
+            foreach ($accounts as $account) {
                 $target = $post->targets()->updateOrCreate(
                     ['social_account_id' => $account->id],
                     [
@@ -166,7 +167,7 @@ class PostController extends Controller
                         'error_message' => null,
                         'platform_post_id' => null,
                         'published_at' => null,
-                        'platform_options' => $targetOptions,
+                        'platform_options' => $this->resolver->optionsFor($account, $validated),
                     ]
                 );
 
@@ -233,6 +234,20 @@ class PostController extends Controller
 
         $user = $request->user();
 
+        // Targets change only when the client sends them (ids, or legacy platform).
+        $accounts = null;
+        if (! empty($validated['social_account_ids']) || ! empty($validated['platform'])) {
+            try {
+                $accounts = $this->resolver->resolve(
+                    $user,
+                    $validated['social_account_ids'] ?? null,
+                    ! empty($validated['platform']) ? [$validated['platform']] : null,
+                );
+            } catch (TargetResolutionException $e) {
+                return $e->toResponse();
+            }
+        }
+
         DB::beginTransaction();
         try {
             $post->update([
@@ -241,32 +256,8 @@ class PostController extends Controller
                 'scheduled_at' => $request->has('publish_at') ? $validated['publish_at'] : $post->scheduled_at,
             ]);
 
-            // If the platform is changing, update the first pending target
-            if (! empty($validated['platform'])) {
-                $account = $user->socialAccounts()
-                    ->where('platform', $validated['platform'])
-                    ->where('is_active', true)
-                    ->first();
-
-                if (! $account) {
-                    DB::rollBack();
-
-                    return response()->json(['error' => 'Platform account not connected.'], 422);
-                }
-
-                $targetUpdate = [
-                    'social_account_id' => $account->id,
-                ];
-
-                if ($validated['platform'] === 'youtube' && $request->has('youtube_options')) {
-                    $targetUpdate['platform_options'] = json_encode($validated['youtube_options']);
-                } elseif ($validated['platform'] === 'tiktok' && $request->has('tiktok_options')) {
-                    $targetUpdate['platform_options'] = json_encode($validated['tiktok_options']);
-                } elseif ($validated['platform'] === 'instagram' && $request->has('instagram_options')) {
-                    $targetUpdate['platform_options'] = json_encode($validated['instagram_options']);
-                }
-
-                $post->targets()->where('status', 'pending')->update($targetUpdate);
+            if ($accounts !== null) {
+                $this->syncPendingTargets($post, $accounts, $validated);
             }
 
             DB::commit();
@@ -280,6 +271,48 @@ class PostController extends Controller
             DB::rollBack();
 
             return response()->json(['error' => 'Update failed.', 'details' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * Make the post's not-yet-published targets match $accounts:
+     *  - pending targets for accounts no longer selected are deleted;
+     *  - selected accounts get a pending target (created, or options refreshed);
+     *  - targets that already left "pending" (publishing, published, failed) are
+     *    never touched, so editing a post can't republish it.
+     * The scheduler (postar:publish-scheduled) dispatches new pending targets.
+     */
+    private function syncPendingTargets(Post $post, Collection $accounts, array $validated): void
+    {
+        $post->targets()
+            ->where('status', 'pending')
+            ->whereNotIn('social_account_id', $accounts->pluck('id'))
+            ->delete();
+
+        $existing = $post->targets()->get()->keyBy('social_account_id');
+
+        foreach ($accounts as $account) {
+            $target = $existing->get($account->id);
+
+            if ($target && $target->status !== 'pending') {
+                continue;
+            }
+
+            $options = $this->resolver->optionsFor($account, $validated);
+
+            if ($target) {
+                if ($options !== null) {
+                    $target->update(['platform_options' => $options]);
+                }
+
+                continue;
+            }
+
+            $post->targets()->create([
+                'social_account_id' => $account->id,
+                'status' => 'pending',
+                'platform_options' => $options,
+            ]);
         }
     }
 
