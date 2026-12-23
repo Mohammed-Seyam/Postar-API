@@ -2,9 +2,11 @@
 
 namespace App\Support;
 
+use App\Models\Post;
 use App\Models\SocialAccount;
 use App\Models\User;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Turns a post request into the social accounts it targets and the
@@ -69,5 +71,36 @@ class TargetAccountResolver
         $allowed = array_flip(PlatformOptionRules::fields($account->platform));
 
         return array_intersect_key(array_merge($defaults ?? [], $override ?? []), $allowed);
+    }
+
+    /**
+     * Check the final options of every TikTok target the request would write.
+     *
+     * On update ($post given), a pending target sent without options keeps its
+     * stored ones, and a target that already left "pending" is never changed.
+     *
+     * @throws ValidationException keyed by account_options.{id}.{field}
+     */
+    public function validateTikTokOptions(Collection $accounts, array $validated, ?Post $post = null): void
+    {
+        $existing = $post ? $post->targets()->get()->keyBy('social_account_id') : collect();
+        $errors = [];
+
+        foreach ($accounts->where('platform', 'tiktok') as $account) {
+            $target = $existing->get($account->id);
+            if ($target && $target->status !== 'pending') {
+                continue;
+            }
+
+            $options = $this->optionsFor($account, $validated) ?? $target?->platform_options;
+
+            foreach (TikTokOptionRules::errors($options) as $field => $message) {
+                $errors["account_options.{$account->id}.{$field}"] = $message;
+            }
+        }
+
+        if (! empty($errors)) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 }

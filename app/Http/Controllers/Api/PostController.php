@@ -96,6 +96,8 @@ class PostController extends Controller
         // Ensure the post (video) belongs to this user
         $post = $user->posts()->with('media')->findOrFail($validated['video_id']);
 
+        $this->resolver->validateTikTokOptions($accounts, $validated);
+
         // Persist any requested slide order before validating/publishing.
         if (! empty($validated['media_order'])) {
             $this->applyMediaOrder($post, $validated['media_order']);
@@ -246,6 +248,8 @@ class PostController extends Controller
             } catch (TargetResolutionException $e) {
                 return $e->toResponse();
             }
+
+            $this->resolver->validateTikTokOptions($accounts, $validated, $post);
         }
 
         DB::beginTransaction();

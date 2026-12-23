@@ -80,7 +80,7 @@ class MultiAccountPostingTest extends TestCase
             'social_account_ids' => [$brand->id, $personal->id, $youtube->id],
             'tiktok_options' => ['privacy_level' => 'PUBLIC_TO_EVERYONE', 'disable_comment' => false],
             'account_options' => [
-                $personal->id => ['privacy_level' => 'SELF_ONLY', 'brand_content_toggle' => true],
+                $personal->id => ['privacy_level' => 'SELF_ONLY', 'brand_organic_toggle' => true],
             ],
             'youtube_options' => ['privacy' => 'unlisted'],
         ])->assertCreated();
@@ -92,7 +92,7 @@ class MultiAccountPostingTest extends TestCase
         $this->assertSame([
             'privacy_level' => 'SELF_ONLY',
             'disable_comment' => false,
-            'brand_content_toggle' => true,
+            'brand_organic_toggle' => true,
         ], $targets[$personal->id]->platform_options);
         $this->assertSame(['privacy' => 'unlisted'], $targets[$youtube->id]->platform_options);
 
