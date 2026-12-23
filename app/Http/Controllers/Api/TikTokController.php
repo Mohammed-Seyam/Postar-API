@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Platforms\TikTokApiException;
 use App\Services\Platforms\TikTokService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -50,7 +51,21 @@ class TikTokController extends Controller
                 'account_id' => $account->id,
                 'error' => $e->getMessage()
             ]);
-            return response()->json(['error' => 'Failed to retrieve TikTok creator info.'], 500);
+
+            // TikTok answered: this creator can't post right now. Unlike a failed
+            // request, the client must stop the post and ask to try again later.
+            if ($e instanceof TikTokApiException && $e->creatorCannotPost()) {
+                return response()->json([
+                    'error' => TikTokApiException::CANNOT_POST_MESSAGE,
+                    'code' => 'tiktok_cannot_post_now',
+                    'tiktok_code' => $e->errorCode,
+                ], 409);
+            }
+
+            return response()->json([
+                'error' => 'تعذر جلب معلومات حساب TikTok. يرجى المحاولة مرة أخرى. (Could not load the TikTok account information. Please try again.)',
+                'code' => 'tiktok_creator_info_failed',
+            ], 500);
         }
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\PostTarget;
+use App\Services\Platforms\PermanentPublishException;
 use App\Services\Platforms\TikTokPublishService;
 use App\Services\Platforms\TikTokService;
 use Illuminate\Bus\Queueable;
@@ -232,6 +233,10 @@ class SchedulePostJob implements ShouldQueue
      */
     private function isPermanentFailure(\Exception $e): bool
     {
+        if ($e instanceof PermanentPublishException) {
+            return true;
+        }
+
         $message = strtolower($e->getMessage());
 
         $permanentPatterns = [
@@ -277,7 +282,7 @@ class SchedulePostJob implements ShouldQueue
     private function getPublishService(string $platform): \App\Services\Platforms\PublishServiceContract
     {
         return match ($platform) {
-            'tiktok' => new TikTokPublishService,
+            'tiktok' => app(TikTokPublishService::class),
             'youtube' => app(\App\Services\YouTubePublishService::class),
             'instagram' => app(\App\Services\Platforms\InstagramPublishService::class),
             default => throw new \Exception("Unsupported platform: {$platform}"),
@@ -336,8 +341,9 @@ class SchedulePostJob implements ShouldQueue
      */
     private function truncateMessage(string $message, int $maxLength): string
     {
-        return strlen($message) > $maxLength
-            ? substr($message, 0, $maxLength - 3).'...'
+        // Messages may be Arabic: never cut a multi-byte character in half.
+        return mb_strlen($message) > $maxLength
+            ? mb_substr($message, 0, $maxLength - 3).'...'
             : $message;
     }
 

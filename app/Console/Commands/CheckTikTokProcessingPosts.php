@@ -31,7 +31,9 @@ class CheckTikTokProcessingPosts extends Command
     {
         $this->info('Checking for processing TikTok posts...');
 
+        // SchedulePostJob polls a new post itself for about a minute; leave those alone.
         $targets = PostTarget::where('status', 'processing')
+            ->where('updated_at', '<=', now()->subMinutes(2))
             ->whereHas('socialAccount', function ($query) {
                 $query->where('platform', 'tiktok');
             })

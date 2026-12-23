@@ -47,6 +47,10 @@ return [
         'client_secret' => env('TIKTOK_CLIENT_SECRET'),
         'redirect_uri' => env('TIKTOK_REDIRECT_URI', 'https://api.postar.blog/api/auth/tiktok/callback'),
         'scopes' => env('TIKTOK_SCOPES', 'user.info.basic,user.info.profile,video.publish,video.list'),
+        // How videos reach TikTok: FILE_UPLOAD (we send the bytes) or PULL_FROM_URL
+        // (TikTok downloads them from APP_URL, whose domain must first be verified in
+        // TikTok's developer portal). Photos always use PULL_FROM_URL.
+        'video_upload_method' => env('TIKTOK_VIDEO_UPLOAD_METHOD', 'FILE_UPLOAD'),
     ],
 
     'youtube' => [

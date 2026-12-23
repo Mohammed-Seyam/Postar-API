@@ -251,7 +251,7 @@ class TikTokService implements PlatformInterface
                 'message' => $errorMessage,
                 'status' => $response->status(),
             ]);
-            throw new \RuntimeException("TikTok {$context} failed: {$errorMessage}");
+            throw new TikTokApiException("TikTok {$context} failed: {$errorMessage}", $errorCode);
         }
     }
 }

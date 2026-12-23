@@ -4,6 +4,7 @@ namespace App\Services\Platforms;
 
 use App\Models\PostMedia;
 use App\Models\PostTarget;
+use App\Support\TikTokOptionRules;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -13,7 +14,8 @@ class TikTokPublishService implements PublishServiceContract
 {
     /**
      * Maximum size for a single-chunk upload (64 MB).
-     * Files larger than this must be uploaded in multiple chunks.
+     * Files larger than this must be uploaded in multiple chunks (5–64 MB each;
+     * only the last one may be bigger, up to 128 MB).
      */
     private const MAX_SINGLE_CHUNK = 64 * 1024 * 1024;
 
@@ -23,21 +25,19 @@ class TikTokPublishService implements PublishServiceContract
     private const CHUNK_SIZE = 10 * 1024 * 1024;
 
     /**
-     * Publish a video to TikTok using the Content Posting API (FILE_UPLOAD).
-     *
-     * Uses FILE_UPLOAD instead of PULL_FROM_URL to avoid the domain-verification
-     * requirement. The server reads the video from local disk and PUTs it
-     * directly to TikTok's upload endpoint.
-     *
-     * Flow:
-     *  1. POST /v2/post/publish/video/init/  → get publish_id + upload_url
-     *  2. PUT  the video binary to upload_url
-     *  3. Poll /v2/post/publish/status/fetch/ until PUBLISH_COMPLETE or failure
+     * How long the signed media links stay valid. TikTok may take up to 1 hour to
+     * download a file, and it can start late.
      */
+    private const PULL_URL_TTL_HOURS = 6;
+
+    public function __construct(private TikTokService $tikTokService) {}
+
     /**
      * Route to the correct posting mode based on the post's media:
-     *  - image slides → PHOTO mode carousel (Content Posting API)
-     *  - single video → FILE_UPLOAD (unchanged)
+     *  - image slides → PHOTO mode carousel (always PULL_FROM_URL)
+     *  - single video → FILE_UPLOAD or PULL_FROM_URL (services.tiktok.video_upload_method)
+     *
+     * Both then poll /v2/post/publish/status/fetch/ until PUBLISH_COMPLETE or failure.
      *
      * Capability validation (no mixing, max 1 video, ≤35 images) has already run
      * in SchedulePostJob before we get here.
@@ -47,12 +47,72 @@ class TikTokPublishService implements PublishServiceContract
         $media = $target->post->media()->orderBy('position')->get();
 
         $hasImages = $media->contains(fn ($m) => $m->type === 'image');
+        $settings = $this->resolvePostSettings($target, $media);
 
         if ($hasImages) {
-            return $this->publishPhotos($target, $media);
+            return $this->publishPhotos($target, $media, $settings);
         }
 
-        return $this->publishVideo($target);
+        return $this->publishVideo($target, $media, $settings);
+    }
+
+    /**
+     * The privacy, interaction and disclosure fields to send, checked against the
+     * creator's current TikTok settings: they may have changed since scheduling.
+     *
+     * @return array{privacy_level: string, disable_comment: bool, disable_duet: bool, disable_stitch: bool, brand_content_toggle: bool, brand_organic_toggle: bool}
+     *
+     * @throws PermanentPublishException with a message for the user
+     */
+    private function resolvePostSettings(PostTarget $target, $media): array
+    {
+        $options = $target->platform_options ?? [];
+
+        $errors = TikTokOptionRules::errors($options);
+        if (! empty($errors)) {
+            throw new PermanentPublishException(implode(' ', $errors));
+        }
+
+        try {
+            $creator = $this->tikTokService->getCreatorInfo($target->socialAccount);
+        } catch (TikTokApiException $e) {
+            if ($e->creatorCannotPost()) {
+                throw new PermanentPublishException(TikTokApiException::CANNOT_POST_MESSAGE, previous: $e);
+            }
+
+            throw $e;
+        }
+
+        if (! in_array($options['privacy_level'], $creator['privacy_level_options'] ?? [], true)) {
+            throw new PermanentPublishException(
+                'مستوى الخصوصية المختار لم يعد متاحاً لهذا الحساب على TikTok. يرجى اختيار مستوى آخر وإعادة الجدولة. '.
+                '(The selected privacy level is no longer available for this TikTok account. Please choose another one and reschedule.)'
+            );
+        }
+
+        $video = $media->firstWhere('type', 'video');
+        $duration = (int) ($video?->duration ?: $target->post->duration);
+        $maxDuration = (int) ($creator['max_video_post_duration_sec'] ?? 0);
+        if ($video && $maxDuration > 0 && $duration > $maxDuration) {
+            throw new PermanentPublishException(
+                "مدة الفيديو ({$duration} ثانية) تتجاوز الحد المسموح به لهذا الحساب على TikTok ({$maxDuration} ثانية). ".
+                "(The video is {$duration} seconds long; this TikTok account can post up to {$maxDuration} seconds.)"
+            );
+        }
+
+        // An interaction is on only if the user explicitly allowed it and the
+        // creator hasn't turned it off in TikTok.
+        $disabled = fn (string $interaction) => (bool) ($options["disable_{$interaction}"] ?? true)
+            || ($creator["{$interaction}_disabled"] ?? false);
+
+        return [
+            'privacy_level' => $options['privacy_level'],
+            'disable_comment' => $disabled('comment'),
+            'disable_duet' => $disabled('duet'),
+            'disable_stitch' => $disabled('stitch'),
+            'brand_content_toggle' => (bool) ($options['brand_content_toggle'] ?? false),
+            'brand_organic_toggle' => (bool) ($options['brand_organic_toggle'] ?? false),
+        ];
     }
 
     /**
@@ -64,7 +124,7 @@ class TikTokPublishService implements PublishServiceContract
      * have verified for URL ownership in the TikTok Developer Portal — which is
      * why we route through our own domain rather than R2's S3 endpoint.
      */
-    private function publishPhotos(PostTarget $target, $media): array
+    private function publishPhotos(PostTarget $target, $media, array $settings): array
     {
         $post = $target->post;
         $account = $target->socialAccount;
@@ -89,9 +149,11 @@ class TikTokPublishService implements PublishServiceContract
             'post_info' => [
                 'title' => $post->title ?? '',
                 'description' => $caption ?? '',
-                'privacy_level' => $options['privacy_level'] ?? 'SELF_ONLY',
-                'disable_comment' => (bool) ($options['disable_comment'] ?? false),
+                'privacy_level' => $settings['privacy_level'],
+                'disable_comment' => $settings['disable_comment'],
                 'auto_add_music' => (bool) ($options['auto_add_music'] ?? true),
+                'brand_content_toggle' => $settings['brand_content_toggle'],
+                'brand_organic_toggle' => $settings['brand_organic_toggle'],
             ],
             'source_info' => [
                 'source' => 'PULL_FROM_URL',
@@ -140,6 +202,7 @@ class TikTokPublishService implements PublishServiceContract
         ]);
 
         // TikTok pulls the images asynchronously; reuse the shared status poller.
+        $this->markProcessing($target, $publishId);
         $pollResult = $this->pollStatus($accessToken, $publishId, $target->id);
 
         return [
@@ -150,7 +213,17 @@ class TikTokPublishService implements PublishServiceContract
     }
 
     /**
-     * Build the URL TikTok will pull a carousel slide from.
+     * TikTok has everything it needs: show "processing" from here on. Keeping the
+     * publish_id also lets postar:check-processing-posts finish the post if this
+     * worker stops.
+     */
+    private function markProcessing(PostTarget $target, string $publishId): void
+    {
+        $target->update(['status' => 'processing', 'platform_post_id' => $publishId]);
+    }
+
+    /**
+     * Build the URL TikTok will pull a photo or video from.
      *
      * Returns a short-lived signed link on our own API domain (see the
      * `media.raw` route / MediaProxyController). We deliberately do NOT use the
@@ -158,8 +231,8 @@ class TikTokPublishService implements PublishServiceContract
      * domain we cannot verify for URL ownership, which TikTok rejects.
      *
      * @throws \RuntimeException if the app is configured with a host TikTok can
-     *                           never reach (e.g. localhost), so the failure is
-     *                           actionable instead of a cryptic TikTok error.
+     *                           never reach (e.g. localhost, or plain http), so the
+     *                           failure is actionable instead of a cryptic TikTok error.
      */
     private function resolvePullUrl(PostMedia $media): ?string
     {
@@ -167,13 +240,13 @@ class TikTokPublishService implements PublishServiceContract
             return null;
         }
 
-        $url = URL::temporarySignedRoute('media.raw', now()->addHours(6), ['media' => $media->id]);
+        $url = URL::temporarySignedRoute('media.raw', now()->addHours(self::PULL_URL_TTL_HOURS), ['media' => $media->id]);
 
         $host = parse_url($url, PHP_URL_HOST);
 
-        if (in_array($host, ['localhost', '127.0.0.1', '::1', '0.0.0.0'], true)) {
+        if (in_array($host, ['localhost', '127.0.0.1', '::1', '0.0.0.0'], true) || ! str_starts_with($url, 'https://')) {
             throw new \RuntimeException(
-                "TikTok cannot pull carousel images from \"{$host}\". Set APP_URL to a public domain ".
+                "TikTok cannot pull media from \"{$host}\". Set APP_URL to a public https domain ".
                 'that is verified for URL ownership in your TikTok Developer Portal.'
             );
         }
@@ -182,60 +255,120 @@ class TikTokPublishService implements PublishServiceContract
     }
 
     /**
-     * Publish a single video to TikTok via FILE_UPLOAD (the original flow).
+     * Publish a single video, by the method set in services.tiktok.video_upload_method.
      */
-    private function publishVideo(PostTarget $target): array
+    private function publishVideo(PostTarget $target, $media, array $settings): array
     {
-        $post = $target->post;
-        $account = $target->socialAccount;
-        $accessToken = $account->access_token;
+        if (strtoupper((string) config('services.tiktok.video_upload_method')) === 'PULL_FROM_URL') {
+            return $this->publishVideoFromUrl($target, $media->firstWhere('type', 'video'), $settings);
+        }
 
-        // ── Pre-flight: Resolve the local video file ─────────────────────────
-        $localPath = $this->resolveVideoPath($post);
-        $fileSize = filesize($localPath);
+        return $this->publishVideoFile($target, $settings);
+    }
 
-        Log::info('TikTok publish: resolved video file', [
-            'target_id' => $target->id,
-            'path' => $localPath,
-            'size_mb' => round($fileSize / 1024 / 1024, 2),
+    /**
+     * PULL_FROM_URL: give TikTok a signed link on our domain and let it download the video.
+     */
+    private function publishVideoFromUrl(PostTarget $target, ?PostMedia $video, array $settings): array
+    {
+        $videoUrl = $video ? $this->resolvePullUrl($video) : null;
+        if (! $videoUrl) {
+            throw new \RuntimeException("Video file not found for post {$target->post_id}.");
+        }
+
+        $data = $this->initVideo($target, $settings, [
+            'source' => 'PULL_FROM_URL',
+            'video_url' => $videoUrl,
         ]);
 
-        // ── Step 1: Initiate the publish (FILE_UPLOAD) ───────────────────────
-        $chunkSize = min($fileSize, self::MAX_SINGLE_CHUNK);
-        $totalChunks = (int) ceil($fileSize / $chunkSize);
+        return $this->awaitVideo($target, $data['publish_id']);
+    }
 
-        $caption = $this->resolveCaption($post);
+    /**
+     * FILE_UPLOAD: send the video's bytes to the upload URL TikTok returns.
+     */
+    private function publishVideoFile(PostTarget $target, array $settings): array
+    {
+        $localPath = $this->resolveVideoPath($target->post);
 
+        try {
+            $fileSize = filesize($localPath);
+
+            Log::info('TikTok publish: resolved video file', [
+                'target_id' => $target->id,
+                'path' => $localPath,
+                'size_mb' => round($fileSize / 1024 / 1024, 2),
+            ]);
+
+            $plan = self::chunkPlan((int) $fileSize);
+
+            $data = $this->initVideo($target, $settings, [
+                'source' => 'FILE_UPLOAD',
+                'video_size' => $fileSize,
+                'chunk_size' => $plan['chunk_size'],
+                'total_chunk_count' => $plan['total_chunk_count'],
+            ]);
+
+            if (empty($data['upload_url'])) {
+                throw new \RuntimeException('TikTok did not return an upload_url.');
+            }
+
+            $this->uploadVideoFile($data['upload_url'], $localPath, $fileSize, $plan['ranges'], $target->id);
+        } finally {
+            // Clean up temporary file downloaded from R2
+            if (str_starts_with($localPath, sys_get_temp_dir()) && file_exists($localPath)) {
+                @unlink($localPath);
+            }
+        }
+
+        return $this->awaitVideo($target, $data['publish_id']);
+    }
+
+    /**
+     * How a file is split for FILE_UPLOAD. The chunk count is rounded down and the
+     * last chunk carries the remainder, as TikTok requires:
+     * https://developers.tiktok.com/doc/content-posting-api-media-transfer-guide
+     *
+     * Ranges are [first byte, last byte], inclusive.
+     *
+     * @return array{chunk_size: int, total_chunk_count: int, ranges: array<int, array{0: int, 1: int}>}
+     */
+    public static function chunkPlan(int $fileSize): array
+    {
+        if ($fileSize <= 0) {
+            throw new \RuntimeException('The video file is empty.');
+        }
+
+        $chunkSize = $fileSize <= self::MAX_SINGLE_CHUNK ? $fileSize : self::CHUNK_SIZE;
+        $count = intdiv($fileSize, $chunkSize);
+
+        $ranges = [];
+        for ($i = 0; $i < $count; $i++) {
+            $isLast = $i === $count - 1;
+            $ranges[] = [$i * $chunkSize, $isLast ? $fileSize - 1 : ($i + 1) * $chunkSize - 1];
+        }
+
+        return ['chunk_size' => $chunkSize, 'total_chunk_count' => $count, 'ranges' => $ranges];
+    }
+
+    /**
+     * POST /v2/post/publish/video/init/ → publish_id (and upload_url for FILE_UPLOAD).
+     */
+    private function initVideo(PostTarget $target, array $settings, array $sourceInfo): array
+    {
+        $post = $target->post;
+        $accessToken = $target->socialAccount->access_token;
         $options = $target->platform_options ?? [];
 
-        $postInfo = [
-            'title' => $caption ?? $post->title ?? '',
-            'privacy_level' => $options['privacy_level'] ?? 'SELF_ONLY',
-            'disable_duet' => (bool) ($options['disable_duet'] ?? false),
-            'disable_comment' => (bool) ($options['disable_comment'] ?? false),
-            'disable_stitch' => (bool) ($options['disable_stitch'] ?? false),
-        ];
+        $postInfo = ['title' => $this->resolveCaption($post)] + $settings;
 
         if (isset($options['video_cover_timestamp_ms'])) {
             $postInfo['video_cover_timestamp_ms'] = (int) $options['video_cover_timestamp_ms'];
         }
-        
-        if (isset($options['brand_organic_toggle'])) {
-            $postInfo['brand_organic_toggle'] = (bool) $options['brand_organic_toggle'];
-        }
-        
-        if (isset($options['brand_content_toggle'])) {
-            $postInfo['brand_content_toggle'] = (bool) $options['brand_content_toggle'];
-        }
 
         $initPayload = [
             'post_info' => $postInfo,
-            'source_info' => [
-                'source' => 'FILE_UPLOAD',
-                'video_size' => $fileSize,
-                'chunk_size' => $chunkSize,
-                'total_chunk_count' => $totalChunks,
-            ],
+            'source_info' => $sourceInfo,
         ];
 
         $response = Http::withToken($accessToken)
@@ -256,43 +389,34 @@ class TikTokPublishService implements PublishServiceContract
                 'raw_code' => $errorCode,
                 'status' => $response->status(),
                 'body' => $response->json() ?? $response->body(),
-                'payload' => $initPayload,
+                // The signed video_url gives access to the file: keep it out of the logs.
+                'payload' => ['source_info' => array_diff_key($sourceInfo, ['video_url' => null])] + $initPayload,
             ]);
             throw new \RuntimeException("TikTok publish init failed: {$errorMessage}");
         }
 
-        $publishId = $response->json('data.publish_id');
-        $uploadUrl = $response->json('data.upload_url');
-
-        if (! $publishId || ! $uploadUrl) {
-            throw new \RuntimeException(
-                'TikTok did not return publish_id or upload_url. Response: '.$response->body()
-            );
+        if (! $response->json('data.publish_id')) {
+            throw new \RuntimeException('TikTok did not return a publish_id. Response: '.$response->body());
         }
 
-        Log::info('TikTok publish initiated (FILE_UPLOAD)', [
+        Log::info("TikTok publish initiated ({$sourceInfo['source']})", [
             'target_id' => $target->id,
-            'publish_id' => $publishId,
+            'publish_id' => $response->json('data.publish_id'),
         ]);
 
-        try {
-            // ── Step 2: Upload the video binary ──────────────────────────────────
-            $this->uploadVideoFile($uploadUrl, $localPath, $fileSize, $chunkSize, $totalChunks, $target->id);
+        return $response->json('data');
+    }
 
-            // ── Step 3: Poll for final status ────────────────────────────────────
-            $pollResult = $this->pollStatus($accessToken, $publishId, $target->id);
+    private function awaitVideo(PostTarget $target, string $publishId): array
+    {
+        $this->markProcessing($target, $publishId);
+        $pollResult = $this->pollStatus($target->socialAccount->access_token, $publishId, $target->id);
 
-            return [
-                'id' => $publishId,
-                'status' => $pollResult['status'],
-                'real_id' => $pollResult['real_id'],
-            ];
-        } finally {
-            // Clean up temporary file downloaded from R2
-            if (str_starts_with($localPath, sys_get_temp_dir()) && file_exists($localPath)) {
-                @unlink($localPath);
-            }
-        }
+        return [
+            'id' => $publishId,
+            'status' => $pollResult['status'],
+            'real_id' => $pollResult['real_id'],
+        ];
     }
 
     /**
@@ -326,8 +450,9 @@ class TikTokPublishService implements PublishServiceContract
             }
 
             if (Storage::disk('r2')->exists($post->video_path)) {
+                // Streamed, so a 150 MB video never has to fit in memory.
                 $tempPath = tempnam(sys_get_temp_dir(), 'postar_video_');
-                file_put_contents($tempPath, Storage::disk('r2')->get($post->video_path));
+                file_put_contents($tempPath, Storage::disk('r2')->readStream($post->video_path));
 
                 return $tempPath;
             }
@@ -340,85 +465,58 @@ class TikTokPublishService implements PublishServiceContract
     }
 
     /**
-     * Upload the video binary to TikTok's upload URL.
+     * Upload the video binary to TikTok's upload URL: one PUT per range, in order,
+     * exactly as declared at init (see chunkPlan).
      *
-     * For files ≤ 64MB: single PUT with the entire file.
-     * For files > 64MB: chunked PUT requests with Content-Range headers.
+     * @param  array<int, array{0: int, 1: int}>  $ranges  [first byte, last byte]
      */
     private function uploadVideoFile(
         string $uploadUrl,
         string $filePath,
         int $fileSize,
-        int $chunkSize,
-        int $totalChunks,
+        array $ranges,
         string $targetId
     ): void {
+        $totalChunks = count($ranges);
         $handle = fopen($filePath, 'rb');
         if (! $handle) {
             throw new \RuntimeException("Cannot open video file: {$filePath}");
         }
 
         try {
-            if ($totalChunks === 1) {
-                // Single-chunk upload
-                $data = fread($handle, $fileSize);
+            foreach ($ranges as $chunk => [$firstByte, $lastByte]) {
+                $length = $lastByte - $firstByte + 1;
+                $data = stream_get_contents($handle, $length, $firstByte);
+
+                if ($data === false || strlen($data) !== $length) {
+                    throw new \RuntimeException("Could not read bytes {$firstByte}-{$lastByte} of the video file.");
+                }
+
                 $response = Http::timeout(300)->withHeaders([
                     'Content-Type' => 'video/mp4',
-                    'Content-Range' => 'bytes 0-'.($fileSize - 1)."/{$fileSize}",
+                    'Content-Range' => "bytes {$firstByte}-{$lastByte}/{$fileSize}",
                 ])->withBody($data, 'video/mp4')
                     ->put($uploadUrl);
 
                 if ($response->failed()) {
-                    $this->logError('TikTok video upload failed (single chunk)', [
+                    $this->logError('TikTok video chunk upload failed', [
                         'target_id' => $targetId,
+                        'chunk' => $chunk + 1,
+                        'of' => $totalChunks,
                         'status' => $response->status(),
                         'body' => $response->body(),
                     ]);
                     throw new \RuntimeException(
-                        "TikTok video upload failed with HTTP {$response->status()}"
+                        'TikTok chunk upload failed (chunk '.($chunk + 1).
+                        "/{$totalChunks}) with HTTP {$response->status()}"
                     );
                 }
 
-                Log::info('TikTok video uploaded (single chunk)', [
+                Log::info('TikTok chunk uploaded', [
                     'target_id' => $targetId,
-                    'size_mb' => round($fileSize / 1024 / 1024, 2),
+                    'chunk' => $chunk + 1,
+                    'of' => $totalChunks,
                 ]);
-            } else {
-                // Multi-chunk upload
-                for ($chunk = 0; $chunk < $totalChunks; $chunk++) {
-                    $offset = $chunk * $chunkSize;
-                    $length = min($chunkSize, $fileSize - $offset);
-                    $endByte = $offset + $length - 1;
-
-                    fseek($handle, $offset);
-                    $data = fread($handle, $length);
-
-                    $response = Http::timeout(300)->withHeaders([
-                        'Content-Type' => 'video/mp4',
-                        'Content-Range' => "bytes {$offset}-{$endByte}/{$fileSize}",
-                    ])->withBody($data, 'video/mp4')
-                        ->put($uploadUrl);
-
-                    if ($response->failed()) {
-                        $this->logError('TikTok video chunk upload failed', [
-                            'target_id' => $targetId,
-                            'chunk' => $chunk + 1,
-                            'of' => $totalChunks,
-                            'status' => $response->status(),
-                            'body' => $response->body(),
-                        ]);
-                        throw new \RuntimeException(
-                            'TikTok chunk upload failed (chunk '.($chunk + 1).
-                            "/{$totalChunks}) with HTTP {$response->status()}"
-                        );
-                    }
-
-                    Log::info('TikTok chunk uploaded', [
-                        'target_id' => $targetId,
-                        'chunk' => $chunk + 1,
-                        'of' => $totalChunks,
-                    ]);
-                }
             }
         } finally {
             fclose($handle);

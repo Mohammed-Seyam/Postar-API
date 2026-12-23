@@ -17,6 +17,13 @@ class CarouselPublishTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::preventStrayRequests();
+    }
+
     // ── Capability registry ──────────────────────────────────────────────────
 
     public function test_youtube_rejects_images_and_carousels(): void
@@ -119,6 +126,10 @@ class CarouselPublishTest extends TestCase
         ]);
 
         Http::fake([
+            'https://open.tiktokapis.com/v2/post/publish/creator_info/query/' => Http::response([
+                'data' => ['privacy_level_options' => ['PUBLIC_TO_EVERYONE', 'SELF_ONLY']],
+                'error' => ['code' => 'ok'],
+            ], 200),
             'https://open.tiktokapis.com/v2/post/publish/content/init/' => Http::response([
                 'data' => ['publish_id' => 'pub_123'],
                 'error' => ['code' => 'ok'],
