@@ -102,6 +102,13 @@ Option fields:
 
 Each target's stored `platform_options` = the platform defaults merged with that account's overrides. Unknown keys are dropped.
 
+TikTok's rules are checked on those merged options for every TikTok account, on create and update. Errors are 422 validation errors keyed `account_options.{id}.{field}`:
+- `privacy_level` is required (there is no default);
+- `commercial_content_toggle` on needs `brand_organic_toggle` and/or `brand_content_toggle`;
+- `brand_content_toggle` can't be combined with `SELF_ONLY`.
+
+Interactions are off unless `disable_comment` / `disable_duet` / `disable_stitch` is explicitly `false`.
+
 ### Update a Post
 `PUT /api/posts/{id}`
 
@@ -117,9 +124,20 @@ Without target fields only `title`, `caption` and `publish_at` change.
 
 Filters: `status`, `date`, `month` (`YYYY-MM`), `day`, `platform`, `social_account_id`, `search`.
 
+### Target Status
+Each post's `targets[]` carries its own `status`: `pending` (scheduled) → `uploading` → `processing` → `published` or `failed` (`error_message` says why).
+
+When YouTube's daily limits are used up, the target stays `pending` with:
+- `deferred_until` (ISO date): when it will be tried again automatically;
+- `deferred_reason`: `youtube_project_quota` (Postar's API quota; tried again after midnight Pacific Time) or `youtube_channel_upload_limit` (the channel's own limit; tried again after 24 hours).
+
 ## TikTok
 
 ### Creator Info
 `GET /api/tiktok/creator-info?account_id={id}`
 
 Nickname, allowed privacy levels and max video duration for one TikTok account. Without `account_id`, the first active TikTok account is used (older clients). 404 if the account isn't the user's active TikTok account.
+
+Errors:
+- 409 `{ error, code: "tiktok_cannot_post_now", tiktok_code }`: the creator can't post right now; stop and ask to try again later.
+- 500 `{ error, code: "tiktok_creator_info_failed" }`: the request itself failed; it can be retried.
