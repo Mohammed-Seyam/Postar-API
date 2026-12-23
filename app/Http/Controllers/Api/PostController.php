@@ -167,6 +167,8 @@ class PostController extends Controller
                     [
                         'status' => 'pending',
                         'error_message' => null,
+                        'deferred_until' => null,
+                        'deferred_reason' => null,
                         'platform_post_id' => null,
                         'published_at' => null,
                         'platform_options' => $this->resolver->optionsFor($account, $validated),

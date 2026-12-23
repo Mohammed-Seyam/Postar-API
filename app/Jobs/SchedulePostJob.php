@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\PostTarget;
 use App\Services\Platforms\PermanentPublishException;
+use App\Services\Platforms\PublishDeferredException;
 use App\Services\Platforms\TikTokPublishService;
 use App\Services\Platforms\TikTokService;
 use Illuminate\Bus\Queueable;
@@ -48,6 +49,13 @@ class SchedulePostJob implements ShouldQueue
             return;
         }
 
+        // Put off by a platform quota: a duplicate job must not try again early.
+        if ($target->deferred_until?->isFuture()) {
+            Log::info("SchedulePostJob: target {$this->targetId} is deferred until {$target->deferred_until}, skipping.");
+
+            return;
+        }
+
         // If the post was rescheduled into the future, ignore this early job firing
         // The Cron (postar:publish-scheduled) will pick it up at the correct future time.
         if ($target->post && $target->post->scheduled_at && $target->post->scheduled_at->isFuture()) {
@@ -67,7 +75,19 @@ class SchedulePostJob implements ShouldQueue
             // ones like capability/file errors don't get pointlessly retried).
             $this->validatePreConditions($target);
 
-            $target->update(['status' => 'uploading']);
+            // Atomic claim: the delayed job and the scheduler can both queue this
+            // target, but only one of them may publish it.
+            $claimed = PostTarget::whereKey($target->id)
+                ->whereIn('status', ['pending', 'failed'])
+                ->where(fn ($q) => $q->whereNull('deferred_until')->orWhere('deferred_until', '<=', now()))
+                ->update(['status' => 'uploading', 'deferred_until' => null, 'deferred_reason' => null]);
+
+            if (! $claimed) {
+                Log::info("SchedulePostJob: target {$this->targetId} was taken by another job, skipping.");
+
+                return;
+            }
+            $target->refresh();
 
             // Refresh the token before publishing
             $this->refreshTokenIfNeeded($target->socialAccount);
@@ -106,6 +126,21 @@ class SchedulePostJob implements ShouldQueue
 
             Log::info("SchedulePostJob: target {$this->targetId} completed with status '{$finalStatus}'.");
 
+        } catch (PublishDeferredException $e) {
+            // Not a failure: keep the target pending until the quota is back. The job
+            // ends normally, so the later one starts with all its retries.
+            $target->update([
+                'status' => 'pending',
+                'error_message' => null,
+                'deferred_until' => $e->retryAt,
+                'deferred_reason' => $e->reason,
+            ]);
+            $this->updateParentPostStatus($target->post_id);
+
+            Log::warning("SchedulePostJob: target {$this->targetId} deferred.", [
+                'reason' => $e->reason,
+                'retry_at' => $e->retryAt->toIso8601String(),
+            ]);
         } catch (\Exception $e) {
             $this->logPublishingError("SchedulePostJob: target {$this->targetId} failed.", [
                 'error_message' => $e->getMessage(),

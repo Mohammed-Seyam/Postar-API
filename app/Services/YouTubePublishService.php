@@ -3,12 +3,24 @@
 namespace App\Services;
 
 use App\Models\PostTarget;
+use App\Services\Platforms\PublishDeferredException;
 use App\Services\Platforms\PublishServiceContract;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 
 class YouTubePublishService implements PublishServiceContract
 {
+    /** The Google Cloud project ran out of daily quota (shared by every user). */
+    public const PROJECT_QUOTA = 'youtube_project_quota';
+
+    /** The channel reached its own daily upload limit. */
+    public const CHANNEL_UPLOAD_LIMIT = 'youtube_channel_upload_limit';
+
+    /** Quotas reset at midnight Pacific Time; leave a little margin after it. */
+    private const QUOTA_RESET_MARGIN_MINUTES = 5;
+
     private YouTubeService $youtubeService;
 
     public function __construct(YouTubeService $youtubeService)
@@ -111,6 +123,7 @@ class YouTubePublishService implements PublishServiceContract
                 'body' => $initResponse->json() ?? $initResponse->body(),
                 'metadata' => $metadata,
             ]);
+            $this->deferIfLimitReached($initResponse);
             throw new \Exception('Failed to initialize resumable upload: '.$initResponse->body());
         }
 
@@ -142,6 +155,7 @@ class YouTubePublishService implements PublishServiceContract
                 'body' => $uploadResponse->json() ?? $uploadResponse->body(),
                 'upload_uri' => $uploadUri,
             ]);
+            $this->deferIfLimitReached($uploadResponse);
             throw new \Exception('Failed to upload video data: '.$uploadResponse->body());
         }
 
@@ -189,6 +203,55 @@ class YouTubePublishService implements PublishServiceContract
             'id' => $platformPostId,
             'status' => 'published',
         ];
+    }
+
+    /**
+     * A used-up daily limit isn't a failure: the same video will go through later.
+     *
+     * @throws PublishDeferredException when the response reports such a limit
+     */
+    private function deferIfLimitReached(Response $response): void
+    {
+        $reasons = collect($response->json('error.errors') ?? [])->pluck('reason')->all();
+
+        if (in_array('uploadLimitExceeded', $reasons, true)) {
+            throw new PublishDeferredException(
+                self::CHANNEL_UPLOAD_LIMIT,
+                now()->addDay(),
+                'The YouTube channel reached its own daily upload limit.',
+            );
+        }
+
+        if (in_array('quotaExceeded', $reasons, true) || $this->isDailyRateLimit($response, $reasons)) {
+            throw new PublishDeferredException(
+                self::PROJECT_QUOTA,
+                self::nextQuotaReset(),
+                'The daily YouTube API quota is used up.',
+            );
+        }
+    }
+
+    /**
+     * videos.insert has its own bucket (100 a day and 100 a minute). Google's quota
+     * system may report either as "rateLimitExceeded", naming the limit in the
+     * message; only the daily one is worth waiting for until the reset.
+     */
+    private function isDailyRateLimit(Response $response, array $reasons): bool
+    {
+        return in_array('rateLimitExceeded', $reasons, true)
+            && preg_match('/per ?day/i', (string) $response->json('error.message')) === 1;
+    }
+
+    /**
+     * Shortly after the next midnight in Los Angeles (PST or PDT), in the app's timezone.
+     */
+    public static function nextQuotaReset(): CarbonImmutable
+    {
+        return CarbonImmutable::now('America/Los_Angeles')
+            ->startOfDay()
+            ->addDay()
+            ->addMinutes(self::QUOTA_RESET_MARGIN_MINUTES)
+            ->setTimezone(config('app.timezone'));
     }
 
     /**

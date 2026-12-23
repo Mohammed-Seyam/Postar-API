@@ -18,6 +18,8 @@ class PostTarget extends Model
         'status',
         'platform_post_id',
         'error_message',
+        'deferred_until',
+        'deferred_reason',
         'published_at',
         'analytics_fetched_at',
         'analytics_error',
@@ -26,6 +28,7 @@ class PostTarget extends Model
 
     protected $casts = [
         'published_at' => 'datetime',
+        'deferred_until' => 'datetime',
         'analytics_fetched_at' => 'datetime',
         'platform_options' => 'array',
     ];
