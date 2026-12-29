@@ -54,6 +54,8 @@ class User extends Authenticatable
             'password' => 'hashed',
             'settings' => 'array',
             'plan_expires_at' => 'datetime',
+            'last_login_at' => 'datetime',
+            'last_active_at' => 'datetime',
         ];
     }
 
@@ -70,5 +72,30 @@ class User extends Authenticatable
     public function posts(): \Illuminate\Database\Eloquent\Relations\HasMany
     {
         return $this->hasMany(Post::class);
+    }
+
+    public function restrictions(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(UserRestriction::class);
+    }
+
+    /** True while a suspension or ban is in force. */
+    public function isRestricted(): bool
+    {
+        return $this->restrictions()->active()->exists();
+    }
+
+    /** active | suspended | banned, derived from the restrictions. */
+    public function accountStatus(): string
+    {
+        $types = $this->relationLoaded('restrictions')
+            ? $this->restrictions->pluck('type')
+            : $this->restrictions()->active()->pluck('type');
+
+        if ($types->contains(UserRestriction::BAN)) {
+            return 'banned';
+        }
+
+        return $types->isEmpty() ? 'active' : 'suspended';
     }
 }

@@ -21,6 +21,11 @@ class AccountConnectionGuard
 {
     public function assertCanConnect(User $user, string $platform, string $platformUserId): void
     {
+        // A sign-in with the platform may have been started before the restriction.
+        if ($user->isRestricted()) {
+            throw new AccountConnectionException('account_restricted');
+        }
+
         $owners = SocialAccount::withTrashed()
             ->where('platform', $platform)
             ->where('platform_user_id', $platformUserId)

@@ -67,6 +67,17 @@ class SchedulePostJob implements ShouldQueue
             return;
         }
 
+        // Held, not failed. A post already under way is marked as deferred so the
+        // scheduler can find it again once the restriction ends.
+        if ($target->post?->user?->isRestricted()) {
+            if ($target->post->status === 'publishing') {
+                $target->update(['status' => 'pending', 'deferred_until' => now(), 'deferred_reason' => 'account_restricted']);
+            }
+            Log::info("SchedulePostJob: target {$this->targetId} held, account is restricted.");
+
+            return;
+        }
+
         $platform = $target->socialAccount->platform;
 
         try {

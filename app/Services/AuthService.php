@@ -58,6 +58,13 @@ class AuthService
         // Successful auth clears the failure counter for this account
         RateLimiter::clear($throttleKey);
 
+        // Told only after the password is right, so it reveals nothing to strangers.
+        if ($user->isRestricted()) {
+            throw ValidationException::withMessages([
+                'email' => ['تم إيقاف هذا الحساب. يرجى التواصل مع الدعم.'],
+            ])->status(403);
+        }
+
         try {
             $token = $user->createToken('auth_token')->plainTextToken;
         } catch (\Exception $e) {
@@ -65,6 +72,8 @@ class AuthService
                 'email' => ['Failed to authenticate. Please try again.'],
             ]);
         }
+
+        UserActivity::record($user, signedIn: true);
 
         return [
             'user' => $user,

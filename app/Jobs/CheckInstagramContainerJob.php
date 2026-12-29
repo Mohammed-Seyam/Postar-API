@@ -54,6 +54,13 @@ class CheckInstagramContainerJob implements ShouldQueue
             return;
         }
 
+        // The last chance to stop it: nothing is public until publishContainer().
+        if ($target->post?->user?->isRestricted()) {
+            $this->markFailed($target, 'Not published: the account is restricted.');
+
+            return;
+        }
+
         $account = $target->socialAccount;
         $status = $publisher->getContainerStatus($account, $containerId);
         $code = strtoupper((string) ($status['status_code'] ?? ''));

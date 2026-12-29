@@ -71,6 +71,7 @@ class AuthController extends Controller
         ]);
 
         $token = $user->createToken('auth_token')->plainTextToken;
+        \App\Services\UserActivity::record($user, signedIn: true);
 
         \Illuminate\Support\Facades\Cache::forget('register_'.sha1($validated['email']));
 

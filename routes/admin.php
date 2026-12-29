@@ -2,6 +2,8 @@
 
 use App\Modules\Admin\Audit\AuditLogController;
 use App\Modules\Admin\Authentication\AuthController;
+use App\Modules\Admin\Dashboard\DashboardController;
+use App\Modules\Admin\Users\UserController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -25,6 +27,24 @@ Route::prefix('auth')->controller(AuthController::class)->group(function () {
 });
 
 Route::middleware('admin.auth')->group(function () {
+    Route::get('dashboard/overview', [DashboardController::class, 'overview'])->middleware('can:dashboard.view');
+
+    Route::prefix('users')->controller(UserController::class)->group(function () {
+        Route::get('/', 'index')->middleware('can:users.view_basic');
+        Route::get('{user}', 'show')->middleware('can:users.view_basic');
+        Route::get('{user}/subscriptions', 'subscriptions')->middleware('can:subscriptions.view');
+        Route::get('{user}/payments', 'payments')->middleware('can:payments.view');
+        Route::get('{user}/publishing', 'publishing')->middleware('can:publishing.view');
+        Route::get('{user}/activity', 'activity')->middleware('can:users.view');
+
+        Route::middleware('can:users.restrict')->group(function () {
+            Route::post('{user}/suspend', 'suspend');
+            Route::post('{user}/ban', 'ban');
+            Route::post('{user}/reactivate', 'reactivate');
+            Route::post('{user}/unban', 'unban');
+        });
+    });
+
     Route::controller(AuditLogController::class)->middleware('can:audit.view')->group(function () {
         Route::get('audit-logs', 'index');
         Route::get('audit-logs/{id}', 'show')->whereNumber('id');

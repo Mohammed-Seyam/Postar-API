@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Jobs\SchedulePostJob;
 use App\Models\PostTarget;
+use App\Models\UserRestriction;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection;
 
@@ -30,10 +31,14 @@ class ProcessScheduledPosts extends Command
     {
         $this->info('Checking for due scheduled posts...');
 
+        // Posts of suspended or banned accounts are held until the restriction ends.
+        $restricted = UserRestriction::active()->select('user_id');
+
         $dueTargets = PostTarget::where('status', 'pending')
             ->whereNull('deferred_until')
-            ->whereHas('post', function ($query) {
+            ->whereHas('post', function ($query) use ($restricted) {
                 $query->where('status', 'scheduled')
+                    ->whereNotIn('user_id', $restricted)
                     ->whereNotNull('scheduled_at')
                     ->where('scheduled_at', '<=', now());
             })
@@ -72,6 +77,7 @@ class ProcessScheduledPosts extends Command
             ->where('deferred_until', '<=', now())
             ->whereHas('post', function ($query) {
                 $query->whereIn('status', ['scheduled', 'publishing'])
+                    ->whereNotIn('user_id', UserRestriction::active()->select('user_id'))
                     ->where('scheduled_at', '<=', now());
             })
             ->get();
