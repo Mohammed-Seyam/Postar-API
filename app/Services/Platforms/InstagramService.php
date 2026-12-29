@@ -3,6 +3,7 @@
 namespace App\Services\Platforms;
 
 use App\Models\SocialAccount;
+use App\Support\AccountLog;
 use App\Models\User;
 use App\Services\SocialAccounts\AccountConnectionGuard;
 use Illuminate\Http\Client\Response;
@@ -289,6 +290,17 @@ class InstagramService
      * instagram:refresh-tokens and by SchedulePostJob before publishing.
      */
     public function refreshToken(SocialAccount $account): SocialAccount
+    {
+        try {
+            return $this->performTokenRefresh($account);
+        } catch (\Throwable $e) {
+            AccountLog::failure('instagram', 'token refresh', $e, ['user_id' => $account->user_id, 'account_id' => $account->id]);
+
+            throw $e;
+        }
+    }
+
+    private function performTokenRefresh(SocialAccount $account): SocialAccount
     {
         $response = Http::get("{$this->graphUrl}/refresh_access_token", [
             'grant_type' => 'ig_refresh_token',

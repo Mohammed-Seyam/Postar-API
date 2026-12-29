@@ -6,11 +6,23 @@ use App\Http\Controllers\Controller;
 use App\Models\SocialAccount;
 use App\Services\SocialAccounts\AccountConnectionException;
 use App\Services\SocialAccounts\AccountConnectionGuard;
+use App\Support\AccountLog;
 use Illuminate\Http\Request;
 
 class SocialAuthController extends Controller
 {
     public function redirect(Request $request, $platform)
+    {
+        try {
+            return $this->authorizationUrl($request, $platform);
+        } catch (\Throwable $e) {
+            AccountLog::failure($platform, 'connect redirect', $e, ['user_id' => $request->user()?->id]);
+
+            throw $e;
+        }
+    }
+
+    private function authorizationUrl(Request $request, $platform)
     {
         if ($platform === 'tiktok') {
             /** @var \App\Services\Platforms\TikTokService $tiktok */
@@ -82,9 +94,7 @@ class SocialAuthController extends Controller
                 } elseif ($e->getMessage() === 'youtube_already_linked') {
                     $errorType = 'youtube_already_linked';
                 }
-                \Illuminate\Support\Facades\Log::error('YouTube callback exception', [
-                    'message' => $e->getMessage(),
-                ]);
+                AccountLog::failure('youtube', 'connect', $e, ['error_code' => $errorType]);
 
                 return redirect("{$frontendUrl}/app/accounts?error={$errorType}");
             }
@@ -92,7 +102,7 @@ class SocialAuthController extends Controller
 
         if ($platform === 'instagram') {
             if ($request->filled('error')) {
-                \Illuminate\Support\Facades\Log::warning('Instagram auth denied', [
+                AccountLog::failure('instagram', 'connect', 'authorization denied', [
                     'error' => $request->input('error'),
                     'reason' => $request->input('error_reason'),
                 ]);
@@ -115,9 +125,7 @@ class SocialAuthController extends Controller
                 ];
                 $errorType = in_array($e->getMessage(), $knownErrors, true) ? $e->getMessage() : 'instagram_failed';
 
-                \Illuminate\Support\Facades\Log::error('Instagram callback exception', [
-                    'message' => $e->getMessage(),
-                ]);
+                AccountLog::failure('instagram', 'connect', $e, ['error_code' => $errorType]);
 
                 return redirect("{$frontendUrl}/app/accounts?error={$errorType}");
             }
@@ -125,13 +133,15 @@ class SocialAuthController extends Controller
 
         if ($platform === 'tiktok') {
             if ($request->filled('error')) {
-                \Illuminate\Support\Facades\Log::warning('TikTok auth denied', [
+                AccountLog::failure('tiktok', 'connect', 'authorization denied', [
                     'error' => $request->input('error'),
                     'description' => $request->input('error_description'),
                 ]);
 
                 return redirect("{$frontendUrl}/app/accounts?error=tiktok_denied");
             }
+
+            $user = null;
 
             try {
                 // Decrypt state to get the user ID
@@ -175,11 +185,11 @@ class SocialAuthController extends Controller
 
                 $account = $tiktok->saveAccount($user, $tokenData, $userInfo);
             } catch (AccountConnectionException $e) {
+                AccountLog::failure('tiktok', 'connect', $e, ['user_id' => $user?->id, 'error_code' => $e->getMessage()]);
+
                 return redirect("{$frontendUrl}/app/accounts?error={$e->getMessage()}");
             } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::error('TikTok callback exception', [
-                    'message' => $e->getMessage(),
-                ]);
+                AccountLog::failure('tiktok', 'connect', $e, ['user_id' => $user?->id, 'error_code' => 'tiktok_failed']);
 
                 return redirect("{$frontendUrl}/app/accounts?error=tiktok_failed");
             }
@@ -189,6 +199,8 @@ class SocialAuthController extends Controller
 
         $user = $request->user();
         if (! $user) {
+            AccountLog::failure($platform, 'connect', 'unauthenticated or unsupported platform');
+
             return redirect("{$frontendUrl}/dashboard?error=unauthenticated");
         }
 
@@ -196,6 +208,8 @@ class SocialAuthController extends Controller
         $currentCount = $user->socialAccounts()->count();
 
         if ($currentCount >= $planLimit) {
+            AccountLog::failure($platform, 'connect', 'plan_limit_reached', ['user_id' => $user->id]);
+
             return redirect("{$frontendUrl}/settings/accounts?error=plan_limit_reached");
         }
 

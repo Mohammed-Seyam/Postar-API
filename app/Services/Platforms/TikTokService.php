@@ -5,6 +5,7 @@ namespace App\Services\Platforms;
 use App\Interfaces\PlatformInterface;
 use App\Models\ScheduledPost;
 use App\Models\SocialAccount;
+use App\Support\AccountLog;
 use App\Models\User;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -171,6 +172,17 @@ class TikTokService implements PlatformInterface
     }
 
     public function refreshToken(SocialAccount $account): SocialAccount
+    {
+        try {
+            return $this->performTokenRefresh($account);
+        } catch (\Throwable $e) {
+            AccountLog::failure('tiktok', 'token refresh', $e, ['user_id' => $account->user_id, 'account_id' => $account->id]);
+
+            throw $e;
+        }
+    }
+
+    private function performTokenRefresh(SocialAccount $account): SocialAccount
     {
         $response = Http::asForm()->post('https://open.tiktokapis.com/v2/oauth/token/', [
             'client_key' => $this->clientKey,

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SocialAccount;
+use App\Support\AccountLog;
 use App\Services\SocialAccounts\AccountConnectionGuard;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
@@ -202,6 +203,17 @@ class YouTubeService
      * Refreshes the YouTube access token using the stored refresh token
      */
     public function refreshToken(SocialAccount $account): void
+    {
+        try {
+            $this->performTokenRefresh($account);
+        } catch (\Throwable $e) {
+            AccountLog::failure('youtube', 'token refresh', $e, ['user_id' => $account->user_id, 'account_id' => $account->id]);
+
+            throw $e;
+        }
+    }
+
+    private function performTokenRefresh(SocialAccount $account): void
     {
         if (! $account->refresh_token) {
             throw new \Exception('No refresh token available for YouTube account.');
