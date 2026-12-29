@@ -81,6 +81,21 @@ class SubscriptionController extends Controller
                 'billed_at' => $tx->billed_at->toIso8601String(),
             ]);
 
+        // A complimentary plan is not a purchase: show no price or billing date.
+        $grant = \App\Models\SubscriptionAdjustment::inForce()->where('user_id', $user->id)->first();
+        if ($grant && (! $subscription || ! in_array($subscription->status, ['active', 'past_due', 'trialing', 'paused'], true))) {
+            return response()->json([
+                'subscribed' => false,
+                'plan_name' => $user->plan->display_name ?? 'Free',
+                'price' => null,
+                'next_billing_date' => null,
+                'status' => 'complimentary',
+                'on_grace_period' => false,
+                'ends_at' => $grant->ends_at->toIso8601String(),
+                'transactions' => $transactions,
+            ]);
+        }
+
         if (! $subscription) {
             $lastTx = $user->transactions()->where('status', 'completed')->orderBy('billed_at', 'desc')->first();
             $isYearly = false;

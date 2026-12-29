@@ -28,6 +28,7 @@ $run = fn (string $command) => Schedule::call(function () use ($command) {
 })->name($command);
 
 $run('postar:publish-scheduled')->everyMinute();
+$run('entitlements:apply')->everyFiveMinutes();
 $run('postar:check-processing-posts')->everyFiveMinutes();
 $run('postar:poll-analytics')->everySixHours();
 $run('tiktok:refresh-tokens')->hourly();

@@ -70,6 +70,58 @@ class PaddleBillingService
     }
 
     /**
+     * Cancel one subscription. Returns when a scheduled cancellation takes effect.
+     *
+     * @throws PaddleBillingException
+     */
+    public function cancel(string $subscriptionId, string $effectiveFrom): ?string
+    {
+        if (! $this->isRealId($subscriptionId, 'sub_')) {
+            throw new PaddleBillingException("{$subscriptionId} is not a Paddle subscription.");
+        }
+
+        $response = $this->send(fn (PendingRequest $http) => $http->post(
+            $this->url("/subscriptions/{$subscriptionId}/cancel"),
+            ['effective_from' => $effectiveFrom],
+        ));
+
+        if ($response->failed()) {
+            throw new PaddleBillingException("Paddle did not cancel {$subscriptionId} (HTTP {$response->status()}).");
+        }
+
+        return $response->json('data.scheduled_change.effective_at');
+    }
+
+    /**
+     * One record, as Paddle has it now.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws PaddleBillingException
+     */
+    public function fetch(string $path): array
+    {
+        $data = $this->getData($path, []);
+
+        if ($data === []) {
+            throw new PaddleBillingException("Paddle returned nothing for {$path}.");
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param  array<string, string>  $query
+     * @return list<array<string, mixed>>
+     *
+     * @throws PaddleBillingException
+     */
+    public function list(string $path, array $query): array
+    {
+        return $this->getData($path, $query);
+    }
+
+    /**
      * @return list<string>
      */
     private function billableAtPaddle(User $user, ?string $customerId): array
@@ -136,7 +188,7 @@ class PaddleBillingService
 
     /**
      * @param  array<string, string>  $query
-     * @return list<array<string, mixed>>
+     * @return array<mixed>
      */
     private function getData(string $path, array $query): array
     {

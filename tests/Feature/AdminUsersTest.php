@@ -315,7 +315,7 @@ class AdminUsersTest extends TestCase
         $this->api('GET', 'dashboard/overview')->assertOk()->assertJsonPath('cards', [
             'total_users' => 2, 'new_users' => 1, 'active_users' => 1,
             'active_subscriptions' => 2, 'paid_subscriptions' => 1,
-            'published' => 3, 'failed' => 1, 'success_rate' => 75,
+            'published' => 3, 'failed' => 1, 'complimentary' => 0, 'success_rate' => 75,
         ])->assertJsonCount(30, 'days');
 
         $this->api('GET', 'dashboard/overview?range=today')->assertJsonCount(1, 'days');

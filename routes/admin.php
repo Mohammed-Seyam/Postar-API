@@ -2,6 +2,8 @@
 
 use App\Modules\Admin\Audit\AuditLogController;
 use App\Modules\Admin\Authentication\AuthController;
+use App\Modules\Admin\Billing\PaymentController;
+use App\Modules\Admin\Billing\SubscriptionController;
 use App\Modules\Admin\Dashboard\DashboardController;
 use App\Modules\Admin\Users\UserController;
 use Illuminate\Support\Facades\Route;
@@ -43,6 +45,28 @@ Route::middleware('admin.auth')->group(function () {
             Route::post('{user}/reactivate', 'reactivate');
             Route::post('{user}/unban', 'unban');
         });
+    });
+
+    Route::controller(SubscriptionController::class)->group(function () {
+        Route::middleware('can:subscriptions.view')->group(function () {
+            Route::get('subscriptions', 'index');
+            Route::get('subscriptions/{subscription}', 'show')->whereNumber('subscription');
+        });
+        Route::post('subscriptions/{subscription}/cancel', 'cancel')->middleware('can:subscriptions.manage')->whereNumber('subscription');
+        Route::middleware('can:subscriptions.grant')->group(function () {
+            Route::post('subscriptions/grant', 'grant');
+            Route::post('grants/{grant}/extend', 'extend')->whereNumber('grant');
+            Route::post('grants/{grant}/revoke', 'revoke')->whereNumber('grant');
+        });
+    });
+
+    Route::controller(PaymentController::class)->group(function () {
+        Route::middleware('can:payments.view')->group(function () {
+            Route::get('payments', 'index');
+            Route::get('payments/{payment}', 'show')->whereNumber('payment');
+            Route::get('reconciliations', 'reconciliations');
+        });
+        Route::post('payments/reconcile', 'reconcile')->middleware('can:payments.reconcile');
     });
 
     Route::controller(AuditLogController::class)->middleware('can:audit.view')->group(function () {

@@ -3,6 +3,7 @@
 namespace App\Modules\Admin\Users;
 
 use App\Models\Post;
+use App\Models\SubscriptionAdjustment;
 use App\Models\User;
 use App\Models\UserRestriction;
 use App\Modules\Admin\Audit\AdminAuditLog;
@@ -94,6 +95,8 @@ class UserController
             $data['restriction'] = $current?->only(['type', 'reason', 'starts_at', 'expires_at']);
             $data['has_billable_subscription'] = DB::table('subscriptions')
                 ->where('user_id', $user->id)->whereIn('status', self::BILLABLE)->exists();
+            $data['complimentary_until'] = SubscriptionAdjustment::inForce()
+                ->where('user_id', $user->id)->max('ends_at');
             $data['overdue_posts'] = $user->posts()->where('status', 'scheduled')->where('scheduled_at', '<=', now())->count();
         }
 

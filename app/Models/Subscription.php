@@ -70,7 +70,11 @@ class Subscription extends CashierSubscription
             return 3;
         }
 
-        // 2. Substring fallbacks for local mock testing / simulator
+        // 2. Substring fallbacks for local mock testing / simulator only: real
+        // price ids are random and could contain "pro" by chance.
+        if (! app()->environment('local', 'testing')) {
+            return 1;
+        }
         if (str_contains($priceIdLower, 'creator')) {
             return 2;
         }
@@ -224,10 +228,11 @@ class Subscription extends CashierSubscription
         }
 
         $totalRaw = $data['details']['totals']['total'] ?? $data['totals']['total'] ?? '0';
-        $total = is_numeric($totalRaw) ? number_format($totalRaw / 100, 2) : $totalRaw;
+        // No thousands separator: "1,234.00" reads back as 1.
+        $total = is_numeric($totalRaw) ? number_format($totalRaw / 100, 2, '.', '') : $totalRaw;
 
         $taxRaw = $data['details']['totals']['tax'] ?? $data['totals']['tax'] ?? '0';
-        $tax = is_numeric($taxRaw) ? number_format($taxRaw / 100, 2) : $taxRaw;
+        $tax = is_numeric($taxRaw) ? number_format($taxRaw / 100, 2, '.', '') : $taxRaw;
 
         $status = $data['status'] ?? 'completed';
 

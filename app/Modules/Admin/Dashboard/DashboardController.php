@@ -2,6 +2,7 @@
 
 namespace App\Modules\Admin\Dashboard;
 
+use App\Models\SubscriptionAdjustment;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonPeriod;
 use Illuminate\Database\Query\Builder;
@@ -25,6 +26,8 @@ class DashboardController
         'published' => 'Uploads to a social account that succeeded in the period.',
         'failed' => 'Uploads to a social account that are failed now and last changed in the period.',
         'success_rate' => 'Published divided by published plus failed.',
+        'complimentary' => 'Users with a complimentary plan in force now. Never counted as revenue.',
+        'revenue' => 'Total of completed or paid transactions billed in the period, per currency, including tax and before refunds.',
     ];
 
     public function overview(Request $request): JsonResponse
@@ -64,6 +67,7 @@ class DashboardController
                 'paid_subscriptions' => $this->subscribers(['active', 'past_due']),
                 'published' => $totalPublished,
                 'failed' => $totalFailed,
+                'complimentary' => SubscriptionAdjustment::inForce()->distinct()->count('user_id'),
                 'success_rate' => $totalPublished + $totalFailed === 0
                     ? null
                     : round($totalPublished * 100 / ($totalPublished + $totalFailed), 1),
@@ -73,6 +77,7 @@ class DashboardController
                 ->groupBy('plans.id', 'plans.display_name')
                 ->orderBy('plans.id')
                 ->get(['plans.display_name as name', DB::raw('COUNT(users.id) as users')]),
+            'revenue' => $request->user()->hasPermission('dashboard.revenue') ? $this->revenue($from, $to) : null,
             'days' => $days,
             'definitions' => self::DEFINITIONS,
         ]);
@@ -113,6 +118,24 @@ class DashboardController
             ->pluck('total', 'day')
             ->map(fn ($total) => (int) $total)
             ->all();
+    }
+
+    /** @return array<string, string> currency => amount. Stored amounts are text. */
+    private function revenue(CarbonImmutable $from, CarbonImmutable $to): array
+    {
+        $totals = [];
+
+        DB::table('transactions')
+            ->whereIn('status', ['completed', 'paid'])
+            ->where('billed_at', '>=', $from)->where('billed_at', '<', $to->addDay())
+            ->orderBy('id')
+            ->each(function ($row) use (&$totals) {
+                // Work in cents so the sum is exact.
+                $totals[$row->currency] = ($totals[$row->currency] ?? 0)
+                    + (int) round((float) str_replace(',', '', $row->total) * 100);
+            });
+
+        return array_map(fn (int $cents) => number_format($cents / 100, 2, '.', ''), $totals);
     }
 
     private function subscribers(array $statuses): int

@@ -64,7 +64,7 @@ class PaddleEventListener
         }
     }
 
-    protected function clearPlanCache(int $userId): void
+    protected function clearPlanCache(string $userId): void
     {
         Cache::forget("plan_context:{$userId}");
         Cache::forget("plan:{$userId}");

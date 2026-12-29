@@ -59,6 +59,19 @@ class User extends Authenticatable
         ];
     }
 
+    /** Billing code may lower plan_id; a complimentary plan in force keeps its floor. */
+    protected static function booted(): void
+    {
+        static::updating(function (User $user) {
+            if ($user->isDirty('plan_id')) {
+                $granted = \App\Services\EntitlementService::grantedPlan($user->id);
+                if ($granted > (int) $user->plan_id) {
+                    $user->plan_id = $granted;
+                }
+            }
+        });
+    }
+
     public function plan(): \Illuminate\Database\Eloquent\Relations\BelongsTo
     {
         return $this->belongsTo(Plan::class);
