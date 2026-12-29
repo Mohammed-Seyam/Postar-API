@@ -7,7 +7,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.2",
-        "james-heinrich/getid3": "*",
+        "james-heinrich/getid3": "^1.9.29",
         "laravel/cashier-paddle": "^2.8",
         "laravel/framework": "^12.0",
         "laravel/sanctum": "^4.0",
@@ -86,6 +86,9 @@
         "allow-plugins": {
             "pestphp/pest-plugin": true,
             "php-http/discovery": true
+        },
+        "platform": {
+            "php": "8.2.0"
         }
     },
     "minimum-stability": "stable",
