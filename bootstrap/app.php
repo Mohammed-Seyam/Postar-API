@@ -10,13 +10,35 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        then: function () {
+            \Illuminate\Support\Facades\Route::prefix('api/admin/v1')
+                ->middleware('admin')
+                ->group(base_path('routes/admin.php'));
+        },
     )
+    ->withCommands([
+        \App\Modules\Admin\Console\CreateAdmin::class,
+        \App\Modules\Admin\Console\ResetAdminMfa::class,
+    ])
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->append(\App\Http\Middleware\ForceHttps::class);
         $middleware->append(\App\Http\Middleware\SetSecurityHeaders::class);
 
         $middleware->alias([
             'plan' => \App\Http\Middleware\CheckPlanLimits::class,
+            'admin.auth' => \App\Modules\Admin\Http\AuthenticateAdmin::class,
+        ]);
+
+        // Cookie sessions for administrators only; customer routes stay token based.
+        $middleware->group('admin', [
+            \App\Modules\Admin\Http\VerifyAdminOrigin::class,
+            \App\Modules\Admin\Http\ConfigureAdminSession::class,
+            \Illuminate\Cookie\Middleware\EncryptCookies::class,
+            \Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse::class,
+            \Illuminate\Session\Middleware\StartSession::class,
+            'throttle:60,1',
+            \App\Modules\Admin\Http\VerifyAdminCsrf::class,
+            \Illuminate\Routing\Middleware\SubstituteBindings::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
