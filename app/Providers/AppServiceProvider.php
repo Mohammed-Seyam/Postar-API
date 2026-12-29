@@ -3,7 +3,10 @@
 namespace App\Providers;
 
 use App\Listeners\PaddleEventListener;
+use App\Modules\Admin\Authorization\Permissions;
+use App\Modules\Admin\Models\Admin;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Paddle\Events\SubscriptionCanceled;
 use Laravel\Paddle\Events\SubscriptionCreated;
@@ -24,6 +27,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // One gate per Control Center permission, used as can:<permission>.
+        foreach (array_keys(Permissions::MATRIX) as $permission) {
+            Gate::define($permission, fn ($actor) => $actor instanceof Admin && $actor->hasPermission($permission));
+        }
+
         Event::listen(SubscriptionCreated::class, [PaddleEventListener::class, 'handle']);
         Event::listen(SubscriptionUpdated::class, [PaddleEventListener::class, 'handle']);
         Event::listen(SubscriptionCanceled::class, [PaddleEventListener::class, 'handle']);
