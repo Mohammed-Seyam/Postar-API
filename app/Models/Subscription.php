@@ -103,6 +103,14 @@ class Subscription extends CashierSubscription
 
         $user = User::where('id', $userId)->first();
         if (! $user) {
+            // Deleting an account cancels its subscriptions, so Paddle reports
+            // the cancellation after the user row is already gone.
+            if (($data['status'] ?? null) === 'canceled') {
+                self::where('paddle_subscription_id', $data['id'])->update(['status' => 'canceled']);
+
+                return;
+            }
+
             throw new \Exception("User with ID {$userId} not found.");
         }
 
