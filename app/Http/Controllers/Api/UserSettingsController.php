@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\PaddleBillingException;
+use App\Services\PaddleBillingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
@@ -277,6 +279,21 @@ class UserSettingsController extends Controller
                     'code' => ['رمز التحقق غير صحيح أو انتهت صلاحيته.'],
                 ],
             ], 422);
+        }
+
+        // Stop billing before anything is removed: a deleted account could no
+        // longer cancel its own subscription.
+        try {
+            app(PaddleBillingService::class)->cancelAllFor($user);
+        } catch (PaddleBillingException $e) {
+            \Illuminate\Support\Facades\Log::error('Account deletion stopped: subscription not cancelled.', [
+                'user_id' => $user->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'message' => 'تعذّر إلغاء اشتراكك المدفوع حالياً، لذلك لم يتم حذف الحساب. يرجى المحاولة مرة أخرى لاحقاً.',
+            ], 502);
         }
 
         // Revoke all tokens
